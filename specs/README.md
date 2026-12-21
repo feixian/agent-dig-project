@@ -1,0 +1,37 @@
+# specs · SDD 工作区
+
+本项目按 SDD（Spec-Driven Development，规格驱动开发）推进：先写清「要什么 + 怎么验收」，再定「怎么做」，拆成带验收的任务，最后逐条实现并留下证据。
+
+## 目录
+
+    specs/
+    ├─ constitution.md       # 项目宪章：跨阶段不变的硬约束
+    ├─ STATUS.md             # 进度看板：唯一进度来源
+    ├─ 000-template/         # 新阶段模板（spec / plan / tasks）
+    └─ 001-minimal-agent/    # 当前阶段
+       ├─ spec.md            # 要什么（不写实现）
+       ├─ plan.md            # 怎么做（模块 / 接口 / 文件）
+       └─ tasks.md           # 有序任务 + 状态 + 验收方式
+
+## 阶段状态机
+
+    todo → spec_draft → spec_approved → plan_approved → in_progress → done
+
+| 状态 | 进入条件 | 谁确认 |
+|---|---|---|
+| spec_draft | 写出 spec，open questions 列出 | — |
+| spec_approved | open questions 有答案，验收标准可验证 | 你 |
+| plan_approved | 技术方案 / 文件清单 / 任务拆分确认 | 你 |
+| in_progress | 按 tasks 顺序实现，逐条勾 | — |
+| done | tasks 全 [x] + 验收标准逐条有证据 | 你验收 |
+
+## 推进规则（避免混乱）
+
+1. **先 spec 后代码**：spec 没 approved 不写这一阶段的代码。
+2. **一次只推进一个阶段**：上一阶段 done 才开下一阶段的 spec。
+3. **一个阶段一个文件夹**：不跨阶段混改；下一阶段要的缝写进本阶段 plan。
+4. **任务带验收**：tasks.md 每条任务都有「怎么算做完」。
+5. **进度只在 STATUS.md 改**：开工标 in_progress，收工勾 tasks 并写证据。
+6. **变更走回写**：发现 spec 错了 → 先改 spec → 确认 → 改 plan/tasks → 再写代码。
+7. **没有证据不算 done**：验证命令的输出 / 断言 / 现象写进 tasks.md。
+

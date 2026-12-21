@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Local runtime data (traces + artifact DB are audit/evidence, not source)
+agent-lab/traces/
+agent-lab/artifacts/
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Local tooling / OS
+.codex/
+.DS_Store
+Thumbs.db

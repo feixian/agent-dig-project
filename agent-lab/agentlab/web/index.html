@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang='zh-CN'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>Agent Lab · 对话</title>
+<style>
+:root { --bg:#f5f7fb; --card:#ffffff; --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --user:#2563eb; --ok:#16a34a; --err:#dc2626; --warn:#d97706; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif; background: var(--bg); color: var(--ink); display: flex; justify-content: center; }
+.app { width: 100%; max-width: 920px; height: 100vh; display: flex; flex-direction: column; }
+header.topbar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--card); flex-wrap: wrap; }
+.brand { font-weight: 700; font-size: 16px; }
+.badge { font-size: 11px; color: var(--muted); font-weight: 500; margin-left: 8px; }
+.controls { display:flex; align-items:center; gap:8px; }
+.budget-label { font-size: 12px; color: var(--muted); display:flex; align-items:center; gap:4px; }
+#budget { width: 56px; border:1px solid var(--line); border-radius:6px; padding:4px 6px; font-size:12px; color: var(--ink); }
+.reset { border:1px solid var(--line); background:#fff; border-radius:8px; padding:6px 10px; cursor:pointer; color: var(--muted); }
+.reset:hover { color: var(--ink); }
+.chat { flex: 1; overflow-y: auto; padding: 20px 18px; display: flex; flex-direction: column; gap: 14px; }
+.welcome { margin: 44px auto 0; text-align:center; color: var(--ink); }
+.welcome h1 { font-size: 22px; margin: 0 0 8px; }
+.welcome p { color: var(--muted); margin: 0 0 14px; }
+.chips { display:flex; flex-wrap: wrap; gap: 8px; justify-content:center; }
+.chip { border:1px solid var(--line); background:#fff; border-radius: 999px; padding: 8px 12px; cursor:pointer; font-size: 13px; color: var(--ink); }
+.chip:hover { border-color: var(--accent); color: var(--accent); }
+.row { display: flex; }
+.row.user { justify-content: flex-end; }
+.bubble { max-width: 86%; border-radius: 14px; padding: 10px 13px; line-height: 1.55; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+.user-bubble { background: var(--user); color: #fff; border-bottom-right-radius: 4px; }
+.assistant-bubble { background: var(--card); border: 1px solid var(--line); border-bottom-left-radius: 4px; width: 100%; max-width: 100%; min-width: 120px; }
+.meta { color: var(--muted); font-size: 12px; }
+
+/* 过程追踪 */
+.trace-panel { border: 1px solid #dbe3f0; border-radius: 10px; background: #f8fafc; margin: 0 0 10px; overflow: hidden; }
+.trace-panel > summary { cursor: pointer; list-style: none; padding: 8px 10px; display: flex; align-items: center; gap: 8px; background: #f1f5fb; }
+.trace-panel > summary::-webkit-details-marker { display: none; }
+.trace-title { font-size: 12px; font-weight: 700; color: #334155; }
+.trace-body { padding: 8px 10px 10px; }
+.context-card { border: 1px solid var(--line); border-radius: 8px; background: #fff; margin-bottom: 8px; overflow: hidden; }
+.context-card > summary { cursor: pointer; list-style: none; padding: 7px 9px; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.context-card > summary::-webkit-details-marker { display: none; }
+.context-title { font-weight: 600; color: #334155; }
+.tag { margin-left: auto; font-size: 11px; padding: 1px 6px; border-radius: 999px; }
+.tag-ok { background: #e8f7ee; color: var(--ok); }
+.tag-err { background: #fdecec; color: var(--err); }
+.tag-info { background: #e8efff; color: var(--accent); }
+.dot { width: 8px; height: 8px; border-radius: 50%; display:inline-block; flex: 0 0 auto; }
+.dot.ok { background: var(--ok); }
+.dot.err { background: var(--err); }
+.tool-name { font-family: ui-monospace, Consolas, monospace; font-weight: 600; }
+.context-body { padding: 8px 9px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.context-info { display: flex; flex-direction: column; gap: 2px; }
+.kv { display: flex; gap: 6px; font-size: 12px; line-height: 1.5; }
+.kv b { color: var(--muted); font-weight: 500; min-width: 64px; flex: 0 0 auto; }
+.sub-card { border: 1px solid var(--line); border-radius: 7px; background: #fafbfc; overflow: hidden; }
+.sub-card > summary { cursor: pointer; list-style: none; padding: 6px 8px; font-size: 12px; color: #334155; font-weight: 500; }
+.sub-card > summary::-webkit-details-marker { display: none; }
+.msg-list { margin: 0; padding: 6px 8px 8px; list-style: none; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); }
+.msg-item { font-size: 12px; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; line-height: 1.45; }
+.role-tag { font-family: ui-monospace, Consolas, monospace; font-size: 11px; padding: 1px 5px; border-radius: 4px; background: #e2e8f0; color: #334155; margin-right: 5px; }
+.role-system { background: #ede9fe; color: #5b21b6; }
+.role-user { background: #dbeafe; color: #1d4ed8; }
+.role-assistant { background: #dcfce7; color: #166534; }
+.role-tool { background: #fef3c7; color: #92400e; }
+.msg-preview { word-break: break-word; }
+.tool-decl-list { padding: 6px 8px 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; }
+.tool-decl { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; }
+.tool-decl-head { font-family: ui-monospace, Consolas, monospace; font-size: 12px; font-weight: 600; }
+.trace-step { margin: 8px 0 0; padding-left: 9px; border-left: 2px solid #dbe3f0; }
+.step-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.step-badge { background: #e8efff; color: var(--accent); border-radius: 6px; padding: 1px 6px; font-size: 11px; font-weight: 600; }
+.decision-title { font-size: 12px; font-weight: 600; color: #334155; }
+.step-meta { font-size: 11px; }
+.decision-card { border: 1px dashed #cbd5e1; border-radius: 8px; background: #fff; margin: 4px 0; overflow: hidden; }
+.decision-card > summary { cursor: pointer; list-style: none; padding: 5px 8px; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.decision-card > summary::-webkit-details-marker { display: none; }
+.decision-detail { padding: 6px 8px 8px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 6px; }
+.call-row { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; flex-wrap: wrap; }
+.arg-brief { background: #eef2f7; border-radius: 4px; padding: 1px 5px; font-size: 11.5px; word-break: break-all; }
+.content-box { background: #f3f6fb; border-radius: 7px; padding: 7px 8px; font-size: 12px; white-space: pre-wrap; line-height: 1.5; }
+.reason-box { background: #fff8e6; border: 1px solid #f3d98b; border-radius: 7px; padding: 7px 8px; font-size: 12px; color: #5c4b1f; white-space: pre-wrap; line-height: 1.5; }
+.analysis-block { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.analysis-box { border: 1px solid #dbe3f0; border-radius: 8px; padding: 7px 9px; font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.analysis-box.judgement { background: #eef4ff; border-color: #c7d7f5; }
+.analysis-box.decision { background: #f0fbf4; border-color: #bfe5cc; }
+.analysis-box.reasoning { background: #fff8e6; border-color: #f3d98b; color: #5c4b1f; }
+.analysis-box.missing { background: #f8fafc; border-color: var(--line); color: var(--muted); }
+.analysis-label { font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 3px; letter-spacing: .2px; }
+.call-card { border: 1px solid #d7e3d9; background: #fff; border-radius: 7px; padding: 6px 8px; margin-top: 5px; display: flex; flex-direction: column; gap: 4px; }
+.call-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.call-reason { font-size: 12px; color: #334155; line-height: 1.5; }
+.call-reason b { color: #166534; font-weight: 600; margin-right: 4px; }
+.call-args { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: #475569; word-break: break-all; }
+.summary-reason { flex: 1; min-width: 140px; color: #475569; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compact-flag { background: #fef3c7; color: #92400e; border-radius: 4px; padding: 0 4px; margin-left: 4px; font-size: 10.5px; }
+.policy-note { font-size: 11.5px; color: #475569; line-height: 1.5; background: #f8fafc; border: 1px dashed var(--line); border-radius: 6px; padding: 5px 7px; margin-top: 5px; }
+.input-list { margin: 0; padding: 6px 8px 8px; list-style: none; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); }
+.input-item { font-size: 11.5px; line-height: 1.45; word-break: break-word; }
+.field-label { font-size: 11px; color: var(--muted); margin-bottom: 3px; font-weight: 600; }
+.step-tools { margin-top: 2px; }
+.tool-card { margin: 6px 0; border: 1px solid var(--line); border-radius: 10px; background:#fafbfc; overflow: hidden; }
+.tool-card summary { cursor: pointer; padding: 8px 10px; font-size: 12px; display: flex; align-items: center; gap: 6px; list-style: none; }
+.tool-card summary::-webkit-details-marker { display: none; }
+.code { margin: 0; padding: 10px; border-top: 1px solid var(--line); background: #0f172a; color: #e2e8f0; font-size: 12px; overflow: auto; max-height: 260px; white-space: pre-wrap; word-break: break-all; }
+
+/* 回答与进度 */
+.answer { margin-top: 4px; white-space: normal; }
+.answer p { margin: 0 0 8px; }
+.answer p:last-child { margin-bottom: 0; }
+.answer ul, .answer ol { margin: 4px 0 8px; padding-left: 20px; }
+.answer li { margin: 2px 0; }
+.answer code { background: #eef2f7; border-radius: 4px; padding: 1px 4px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+.answer pre.md-code { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 10px; overflow: auto; max-height: 260px; margin: 6px 0 10px; white-space: pre; }
+.answer pre.md-code code { background: transparent; color: inherit; padding: 0; font-size: 12px; }
+.answer h3, .answer h4, .answer h5 { margin: 10px 0 6px; font-size: 14px; }
+.progress-box { border: 1px solid #f0c36d; background: #fffaf0; border-radius: 10px; padding: 10px 12px; margin-top: 4px; }
+.progress-actions { margin-top: 8px; display: flex; gap: 8px; }
+.continue-btn { border: none; border-radius: 8px; background: var(--warn); color: #fff; padding: 7px 12px; font-size: 12px; cursor: pointer; }
+.continue-btn:hover { background: #b45309; }
+.result-meta { margin-top: 7px; }
+.err-text { color: var(--err); }
+.err-line { color: var(--err); font-size: 13px; margin-top: 4px; }
+.composer { display:flex; gap: 8px; padding: 12px 18px 16px; border-top: 1px solid var(--line); background: var(--card); }
+textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 14px; font-family: inherit; outline: none; max-height: 140px; }
+textarea:focus { border-color: var(--accent); }
+#send { border: none; border-radius: 10px; background: var(--accent); color: #fff; padding: 0 18px; font-size: 14px; cursor: pointer; }
+#send:disabled { opacity: .5; cursor: default; }
+</style>
+</head>
+<body>
+<div class='app'>
+  <header class='topbar'>
+    <div class='brand'>Agent Lab <span class='badge' id='modelBadge'>001 · 最小可用 Agent</span></div>
+    <div class='controls'>
+      <label class='budget-label'>步数预算 <input id='budget' type='number' min='1' max='100' value='20'></label>
+      <button id='resetBtn' class='reset'>清空对话</button>
+    </div>
+  </header>
+  <main id='chat' class='chat'>
+    <div class='welcome' id='welcome'>
+      <h1>你好，我是你的 Agent</h1>
+      <p>我可以读文件、列目录、写文件、执行命令，并按 result_id 回读被压缩的历史工具结果。点开回复上方的“过程追踪”，可以看到输入组装、模型判断与最终决策、调用理由与参数、预算触发与类型化压缩预览。试试：</p>
+      <div class='chips'>
+        <button class='chip'>看看 README.md 讲了什么</button>
+        <button class='chip'>列一下当前目录</button>
+        <button class='chip'>用 bash 看一下当前目录有哪些文件</button>
+        <button class='chip'>整理一下当前项目的 SDD 开发进展</button>
+      </div>
+    </div>
+  </main>
+  <footer class='composer'>
+    <textarea id='input' rows='1' placeholder='输入任务，Enter 发送，Shift+Enter 换行'></textarea>
+    <button id='send'>发送</button>
+  </footer>
+</div>
+<script>
+(() => {
+  const chat = document.getElementById('chat');
+  const welcome = document.getElementById('welcome');
+  const input = document.getElementById('input');
+  const sendBtn = document.getElementById('send');
+  const resetBtn = document.getElementById('resetBtn');
+  const budgetInput = document.getElementById('budget');
+  const modelBadge = document.getElementById('modelBadge');
+  const CONTINUE_PROMPT = '请继续完成刚才的任务。基于已经执行的操作和结果继续推进；如果信息已经足够，请直接给出最终回答。';
+  let history = [];
+  let busy = false;
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function kv(label, value) {
+    const row = el('div', 'kv');
+    row.append(el('b', '', label), el('span', '', value));
+    return row;
+  }
+
+  function formatChars(n) {
+    const num = Number(n) || 0;
+    return num >= 1000 ? (num / 1000).toFixed(1) + 'k 字符' : num + ' 字符';
+  }
+
+  function usageText(usage) {
+    if (!usage) return '';
+    const parts = [];
+    if (usage.prompt_tokens != null) parts.push('输入 ' + usage.prompt_tokens);
+    if (usage.completion_tokens != null) parts.push('输出 ' + usage.completion_tokens);
+    if (usage.total_tokens != null) parts.push('合计 ' + usage.total_tokens);
+    return parts.join(' / ');
+  }
+
+  function scrollToBottom() {
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  function addUser(text) {
+    const row = el('div', 'row user');
+    const bubble = el('div', 'bubble user-bubble', text);
+    row.appendChild(bubble);
+    chat.appendChild(row);
+    scrollToBottom();
+  }
+
+  function addAssistantShell() {
+    const row = el('div', 'row');
+    const bubble = el('div', 'bubble assistant-bubble');
+    row.appendChild(bubble);
+    chat.appendChild(row);
+    scrollToBottom();
+    return bubble;
+  }
+
+  function statusLabel(status) {
+    if (status === 'ok') return '成功';
+    if (status === 'rejected') return '已拒绝';
+    return '失败';
+  }
+
+  function renderToolEvent(ev) {
+    const ok = ev.status === 'ok';
+    const details = el('details', 'tool-card');
+    if (!ok) details.open = true;
+    const summary = el('summary');
+    const reason = (ev.reason || '').trim();
+    const argsObj = Object.assign({}, ev.args || {});
+    delete argsObj.reason;
+    summary.append(
+      el('span', 'dot ' + (ok ? 'ok' : 'err')),
+      el('span', 'tool-name', ev.tool || 'tool'),
+      el('span', 'meta', '第 ' + ev.step + ' 步 · ' + (ev.latency_ms || 0) + 'ms')
+    );
+    summary.appendChild(el('span', 'summary-reason', reason ? ('理由：' + reason) : '理由：未提供'));
+    if (ev.result_id) {
+      summary.appendChild(el('span', 'meta', ev.result_id + (ev.artifact_persisted ? ' · 已落盘' : ' · 未落盘')));
+    }
+    summary.appendChild(el('span', 'tag ' + (ok ? 'tag-ok' : 'tag-err'), statusLabel(ev.status)));
+    const detail = el('div', 'decision-detail');
+    const reasonBox = el('div', reason ? 'analysis-box reasoning' : 'analysis-box missing');
+    reasonBox.appendChild(el('div', 'analysis-label', '调用理由（模型填写的 reason 参数）'));
+    reasonBox.appendChild(el('div', '', reason || '未提供调用理由'));
+    const artifactBox = el('div', 'analysis-box reasoning');
+    artifactBox.appendChild(el('div', 'analysis-label', '结果 artifact（完整工具结果 JSON 落盘，可按 result_id 回读）'));
+    artifactBox.appendChild(el('div', '', ev.result_id
+      ? (ev.result_id + (ev.artifact_persisted ? ' · 已写入 artifact store' : ' · 未写入 artifact store'))
+      : '（无 result_id）'));
+    const pre = el('pre', 'code', '参数（不含 reason）\n' + JSON.stringify(argsObj, null, 2) + '\n\n工具结果（已按输出策略筛选/截断）\n' + JSON.stringify(ev.result, null, 2));
+    detail.append(reasonBox, artifactBox, pre);
+    details.append(summary, detail);
+    return details;
+  }
+
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function renderInline(text) {
+    return text.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  }
+
+  function renderMarkdown(text) {
+    const parts = escapeHtml(text).split('```');
+    let html = '';
+    for (let i = 0; i < parts.length; i++) {
+      if (i % 2 === 1) {
+        const code = parts[i].replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+        html += '<pre class="md-code"><code>' + code + '</code></pre>';
+        continue;
+      }
+      const lines = parts[i].split(/\r?\n/);
+      let listType = null;
+      const closeList = () => { if (listType) { html += '</' + listType + '>'; listType = null; } };
+      for (const raw of lines) {
+        const line = raw.trimEnd();
+        if (!line.trim()) { closeList(); continue; }
+        const ul = line.match(/^\s*[-*]\s+(.*)$/);
+        const ol = line.match(/^\s*\d+\.\s+(.*)$/);
+        if (ul) {
+          if (listType !== 'ul') { closeList(); html += '<ul>'; listType = 'ul'; }
+          html += '<li>' + renderInline(ul[1]) + '</li>';
+        } else if (ol) {
+          if (listType !== 'ol') { closeList(); html += '<ol>'; listType = 'ol'; }
+          html += '<li>' + renderInline(ol[1]) + '</li>';
+        } else {
+          closeList();
+          const h = line.match(/^(#{1,3})\s+(.*)$/);
+          if (h) {
+            const level = h[1].length + 2;
+            html += '<h' + level + '>' + renderInline(h[2]) + '</h' + level + '>';
+          } else {
+            html += '<p>' + renderInline(line) + '</p>';
+          }
+        }
+      }
+      closeList();
+    }
+    return html;
+  }
+
+  function renderContext(ctx) {
+    const details = el('details', 'context-card');
+    const summary = el('summary');
+    summary.append(
+      el('span', 'dot ok'),
+      el('span', 'context-title', '① 输入组装'),
+      el('span', 'meta', 'system + 历史 ' + (ctx.history_count || 0) + ' 条 + 工具 ' + (ctx.tool_count || 0) + ' 个'),
+      el('span', 'tag tag-info', '共 ' + (ctx.messages_count || 0) + ' 条消息')
+    );
+    details.appendChild(summary);
+
+    const body = el('div', 'context-body');
+    const info = el('div', 'context-info');
+    info.append(
+      kv('模型', ctx.model || '未提供'),
+      kv('本次发送', (ctx.messages_count || 0) + ' 条消息 · ' + formatChars(ctx.total_chars || 0)),
+      kv('历史消息', (ctx.history_count || 0) + ' 条'),
+      kv('步数预算', String(ctx.max_steps || '')),
+      kv('可用工具', (ctx.tools || []).map(t => t.name).join(' / ') || '无')
+    );
+    if (ctx.output_policy) {
+      const op = ctx.output_policy;
+      info.appendChild(kv('输出上限', 'read_file ≤ ' + op.read_file_max_lines + ' 行 / ' + op.read_file_max_chars + ' 字符 · list_dir ≤ ' + op.list_dir_max_entries + ' 项 · bash ≤ ' + op.bash_max_chars + ' 字符（头 ' + op.bash_head_chars + ' + 尾 ' + op.bash_tail_chars + '）'));
+    }
+    if (ctx.context_policy) {
+      const cp = ctx.context_policy;
+      info.appendChild(kv('上下文预算', '工具结果总字符 > ' + cp.tool_result_budget_chars + ' 时触发压缩；保留最近 ' + cp.keep_recent_tool_results + ' 条完整，旧结果生成 ≤ ' + cp.old_tool_result_max_chars + ' 字符预览'));
+      const pinParts = [];
+      if (cp.pin_last_error) pinParts.push('最近一条错误/拒绝结果');
+      if (cp.pin_last_write) pinParts.push('最近一条 write_file 结果');
+      info.appendChild(kv('钉住规则', (pinParts.length ? pinParts.join('、') + '不参与淘汰' : '不钉住') + (cp.type_aware_preview ? ' · 类型感知预览' : ' · 前缀预览')));
+      info.appendChild(kv('回读方式', '压缩信封带 result_id，调用 read_tool_result(result_id, start, end) 分页回读原文（默认 4096 / 最大跨度 8192 字符）'));
+    }
+    body.appendChild(info);
+
+    const sys = el('details', 'sub-card');
+    sys.appendChild(el('summary', '', '系统提示词 SYSTEM_PROMPT'));
+    sys.appendChild(el('pre', 'code', ctx.system_prompt || ''));
+    body.appendChild(sys);
+
+    const hist = el('details', 'sub-card');
+    hist.appendChild(el('summary', '', '历史消息 + 本次任务（共 ' + ((ctx.history || []).length + 1) + ' 条）'));
+    const list = el('ul', 'msg-list');
+    const historyItems = ctx.history || [];
+    if (!historyItems.length) {
+      const empty = el('li', 'msg-item meta', '（无历史消息，本次是首轮对话）');
+      list.appendChild(empty);
+    }
+    historyItems.forEach((m) => {
+      const item = el('li', 'msg-item');
+      item.append(
+        el('span', 'role-tag role-' + (m.role || 'other'), m.role || '?'),
+        el('span', 'msg-preview', m.preview || '（空）'),
+        el('span', 'meta', ' · ' + (m.chars || 0) + ' 字符')
+      );
+      list.appendChild(item);
+    });
+    const taskItem = el('li', 'msg-item');
+    taskItem.append(
+      el('span', 'role-tag role-user', 'user'),
+      el('span', 'msg-preview', '本次任务：' + (ctx.task || '')),
+      el('span', 'meta', ' · ' + (ctx.task_chars || 0) + ' 字符')
+    );
+    list.appendChild(taskItem);
+    hist.appendChild(list);
+    body.appendChild(hist);
+
+    const tools = el('details', 'sub-card');
+    tools.appendChild(el('summary', '', '工具集声明（' + (ctx.tools || []).length + ' 个）'));
+    const toolList = el('div', 'tool-decl-list');
+    (ctx.tools || []).forEach((t) => {
+      const row = el('div', 'tool-decl');
+      const params = (t.parameters && t.parameters.properties) ? Object.keys(t.parameters.properties) : [];
+      row.appendChild(el('div', 'tool-decl-head', t.name));
+      row.appendChild(el('div', 'meta', (t.description || '') + (params.length ? '（参数：' + params.join(', ') + '）' : '')));
+      toolList.appendChild(row);
+    });
+    const schemaDetails = el('details', 'sub-card');
+    schemaDetails.appendChild(el('summary', '', '查看完整工具声明 JSON'));
+    schemaDetails.appendChild(el('pre', 'code', JSON.stringify(ctx.tools || [], null, 2)));
+    toolList.appendChild(schemaDetails);
+    tools.appendChild(toolList);
+    body.appendChild(tools);
+
+    details.appendChild(body);
+    return details;
+  }
+
+  function renderModelEvent(ev) {
+    const isTool = ev.decision_type === 'tool';
+    const calls = ev.tool_calls || [];
+    const stepBox = el('div', 'trace-step');
+    const head = el('div', 'step-head');
+    const title = isTool
+      ? ('模型决定调用：' + (calls.map(c => c.name).join(', ') || '工具'))
+      : '模型决定给出最终回答';
+    head.append(el('span', 'step-badge', '第 ' + ev.step + ' 步'), el('span', 'decision-title', title));
+    const metaParts = [];
+    if (ev.latency_ms != null) metaParts.push('决策 ' + ev.latency_ms + 'ms');
+    if (ev.input_messages != null) metaParts.push('输入 ' + ev.input_messages + ' 条 / ' + formatChars(ev.input_chars || 0));
+    const u = usageText(ev.usage);
+    if (u) metaParts.push('token ' + u);
+    const compaction = ev.context_compaction || null;
+    if (compaction) {
+      if (compaction.triggered) {
+        metaParts.push('压缩触发：' + compaction.compacted_tool_results + ' 条，省 ' + formatChars(compaction.saved_chars || 0));
+      } else if (compaction.tool_result_chars > 0) {
+        metaParts.push('未压缩 ' + compaction.tool_result_chars + '/' + compaction.tool_result_budget_chars + ' 字符');
+      }
+    }
+    if (metaParts.length) head.appendChild(el('span', 'meta step-meta', metaParts.join(' · ')));
+    stepBox.appendChild(head);
+
+    const analysis = el('div', 'analysis-block');
+
+    const judgement = el('div', 'analysis-box judgement');
+    judgement.appendChild(el('div', 'analysis-label', '① 模型判断与下一步说明（模型显式返回的文字，不是隐藏思维链）'));
+    judgement.appendChild(el('div', '', (ev.content || '').trim() || '模型本次未返回文字说明（接口只返回了结构化决策；可查看下方调用理由与参数）。'));
+    analysis.appendChild(judgement);
+
+    if (isTool) {
+      const decisionBox = el('div', 'analysis-box decision');
+      decisionBox.appendChild(el('div', 'analysis-label', '② 最终决策：准备执行 ' + calls.length + ' 个工具调用'));
+      if (!calls.length) decisionBox.appendChild(el('div', 'meta', '（工具调用列表为空）'));
+      calls.forEach((c) => {
+        const card = el('div', 'call-card');
+        const chead = el('div', 'call-head');
+        chead.appendChild(el('span', 'tool-name', c.name));
+        if (c.id) chead.appendChild(el('span', 'meta', 'id: ' + c.id));
+        card.appendChild(chead);
+        const reasonText = (c.reason || '').trim() || '未提供调用理由（reason 参数缺失，校验会拒绝该调用）';
+        const reasonRow = el('div', 'call-reason');
+        reasonRow.appendChild(el('b', '', '调用理由：'));
+        reasonRow.appendChild(el('span', '', reasonText));
+        card.appendChild(reasonRow);
+        const argsObj = Object.assign({}, c.arguments || {});
+        delete argsObj.reason;
+        card.appendChild(el('div', 'call-args', '参数（不含 reason）：' + JSON.stringify(argsObj)));
+        decisionBox.appendChild(card);
+      });
+      analysis.appendChild(decisionBox);
+    } else {
+      const decisionBox = el('div', 'analysis-box decision');
+      decisionBox.appendChild(el('div', 'analysis-label', '② 最终决策'));
+      decisionBox.appendChild(el('div', '', '停止调用工具，直接给出最终回答。'));
+      analysis.appendChild(decisionBox);
+    }
+
+    if (ev.reasoning) {
+      const rbox = el('div', 'analysis-box reasoning');
+      rbox.appendChild(el('div', 'analysis-label', '模型接口返回的推理内容 reasoning_content（接口提供时显示）'));
+      rbox.appendChild(el('div', '', ev.reasoning));
+      analysis.appendChild(rbox);
+    } else {
+      const rbox = el('div', 'analysis-box missing');
+      rbox.appendChild(el('div', 'analysis-label', '模型接口返回的推理内容 reasoning_content'));
+      rbox.appendChild(el('div', '', '接口本次未返回 reasoning_content；目前可观测的是模型显式返回的文字说明、调用理由与参数。'));
+      analysis.appendChild(rbox);
+    }
+    stepBox.appendChild(analysis);
+
+    if (Array.isArray(ev.input_preview) && ev.input_preview.length) {
+      const details = el('details', 'sub-card');
+      const compactedCount = (compaction && compaction.compacted_tool_results) || 0;
+      details.appendChild(el('summary', '', '本次实际发送给模型的消息（' + ev.input_preview.length + ' 条' + (compactedCount ? '，含 ' + compactedCount + ' 条压缩后的旧工具结果' : '') + '）'));
+      const list = el('ul', 'input-list');
+      ev.input_preview.forEach((m) => {
+        const item = el('li', 'input-item');
+        item.appendChild(el('span', 'role-tag role-' + (m.role || 'other'), m.role || '?'));
+        if (m.compacted) {
+          const typeText = m.preview_type === 'typed' ? '类型化预览' : '旧历史前缀预览';
+          item.appendChild(el('span', 'compact-flag', typeText + (m.tool ? ' · ' + m.tool : '') + ' · ' + (m.result_id || '无 result_id')));
+        }
+        item.appendChild(el('span', 'meta', ' · ' + (m.chars || 0) + ' 字符 · '));
+        item.appendChild(el('span', 'msg-preview', m.preview || '（空）'));
+        list.appendChild(item);
+      });
+      details.appendChild(list);
+      stepBox.appendChild(details);
+    }
+
+    if (compaction) {
+      const reasonMap = {budget_exceeded: '超过字符预算', too_few_results: '工具结果条数未超过保留数', below_budget: '未超过字符预算'};
+      const reasonText = reasonMap[compaction.trigger_reason] || compaction.trigger_reason || '未知';
+      const box = el('div', 'analysis-box ' + (compaction.compacted_tool_results > 0 ? 'reasoning' : 'missing'));
+      box.appendChild(el('div', 'analysis-label', '③ 上下文压缩与回读指针（只改发送给模型的副本；历史原文未修改）'));
+      let summaryText = '策略：' + (compaction.triggered ? '已触发压缩' : '未压缩') + '（' + reasonText + '）；工具结果总字符 ' + (compaction.tool_result_chars || 0) + ' / 预算 ' + (compaction.tool_result_budget_chars || 0);
+      if (compaction.compacted_tool_results > 0) {
+        summaryText += '；压缩 ' + compaction.compacted_tool_results + ' 条，保留最近 ' + compaction.keep_recent_tool_results + ' 条完整；全输入字符 ' + compaction.original_chars + ' → ' + compaction.effective_chars + '，省 ' + compaction.saved_chars + ' 字符';
+      }
+      box.appendChild(el('div', '', summaryText));
+      if (Array.isArray(compaction.pinned) && compaction.pinned.length) {
+        const pinText = compaction.pinned.map(p => (p.tool || '?') + ' ' + (p.result_id || '(无 result_id)') + '（' + p.reason + '）').join('；');
+        box.appendChild(el('div', 'meta', '钉住保持完整：' + pinText));
+      }
+      const compactedRows = (ev.input_preview || []).filter(m => m.compacted);
+      if (compactedRows.length) {
+        box.appendChild(el('div', 'analysis-label', '被压缩结果的类型化预览：'));
+        compactedRows.forEach((m, idx) => {
+          const previewText = JSON.stringify(m.compacted_preview);
+          const safePreview = previewText.length > 600 ? previewText.slice(0, 600) + '…' : previewText;
+          box.appendChild(el('div', 'call-args', (idx + 1) + '. ' + (m.tool || m.role || '?') + ' · ' + (m.result_id || '无 result_id') + ' · ' + (m.preview_type || 'legacy') + '：' + safePreview));
+        });
+      }
+      stepBox.appendChild(box);
+    }
+
+    const toolsWrap = el('div', 'step-tools');
+    stepBox.appendChild(toolsWrap);
+    return { box: stepBox, toolsWrap: toolsWrap };
+  }
+
+  function renderProcess(data) {
+    const events = Array.isArray(data.events) ? data.events : [];
+    if (!events.length) return null;
+    let toolCount = 0;
+    let totalTokens = 0;
+    let totalLatency = 0;
+    let lastCompaction = null;
+    events.forEach((ev) => {
+      if (ev.type === 'tool') toolCount++;
+      if (ev.usage && ev.usage.total_tokens) totalTokens += ev.usage.total_tokens;
+      if ((ev.type === 'model' || ev.type === 'tool') && ev.latency_ms) totalLatency += ev.latency_ms;
+      if (ev.type === 'model' && ev.context_compaction && ev.context_compaction.compacted_tool_results > 0) lastCompaction = ev.context_compaction;
+    });
+    const wrap = el('details', 'trace-panel');
+    wrap.open = true;
+    const sum = el('summary');
+    sum.append(
+      el('span', 'trace-title', '过程追踪'),
+      el('span', 'meta', (data.steps || 0) + '/' + (data.max_steps || '?') + ' 步 · 工具 ' + toolCount + ' 次 · 累计 ' + totalLatency + 'ms' + (totalTokens ? ' · tokens ' + totalTokens : '') + (lastCompaction ? ' · 旧结果压缩省 ' + formatChars(lastCompaction.saved_chars || 0) : ''))
+    );
+    wrap.appendChild(sum);
+
+    const body = el('div', 'trace-body');
+    const ctxEvent = events.find(ev => ev.type === 'context');
+    if (ctxEvent && ctxEvent.context) {
+      body.appendChild(renderContext(ctxEvent.context));
+      const ctx = ctxEvent.context;
+      const policyParts = [];
+      if (ctx.output_policy) {
+        const op = ctx.output_policy;
+        policyParts.push('工具输出上限：read_file ≤ ' + op.read_file_max_lines + ' 行 / ' + op.read_file_max_chars + ' 字符；list_dir ≤ ' + op.list_dir_max_entries + ' 项；bash ≤ ' + op.bash_max_chars + ' 字符（头 ' + op.bash_head_chars + ' + 尾 ' + op.bash_tail_chars + '）');
+      }
+      if (ctx.context_policy) {
+        const cp = ctx.context_policy;
+        const pinParts = [];
+        if (cp.pin_last_error) pinParts.push('最近错误');
+        if (cp.pin_last_write) pinParts.push('最近 write_file');
+        policyParts.push('上下文压缩：工具结果总字符 > ' + cp.tool_result_budget_chars + ' 时触发；保留最近 ' + cp.keep_recent_tool_results + ' 条完整，旧结果生成 ≤ ' + cp.old_tool_result_max_chars + ' 字符的' + (cp.type_aware_preview ? '类型感知预览' : '前缀预览') + (pinParts.length ? '；钉住' + pinParts.join('/') : '') + '；原文落盘可回读、不修改历史');
+      }
+      if (policyParts.length) body.appendChild(el('div', 'policy-note', policyParts.join('；')));
+    }
+
+    let currentTools = null;
+    events.forEach((ev) => {
+      if (ev.type === 'model') {
+        const rendered = renderModelEvent(ev);
+        body.appendChild(rendered.box);
+        currentTools = rendered.toolsWrap;
+      } else if (ev.type === 'tool') {
+        const card = renderToolEvent(ev);
+        if (currentTools) currentTools.appendChild(card); else body.appendChild(card);
+      }
+    });
+    wrap.appendChild(body);
+    return wrap;
+  }
+
+  function renderProgress(data) {
+    const box = el('div', 'progress-box');
+    const ans = el('div', 'answer');
+    if (data.answer) ans.innerHTML = renderMarkdown(String(data.answer));
+    else ans.textContent = '已达到步数上限，任务尚未完成。';
+    box.appendChild(ans);
+    const actions = el('div', 'progress-actions');
+    const btn = el('button', 'continue-btn', '继续执行（追加 ' + (data.max_steps || '') + ' 步）');
+    btn.type = 'button';
+    btn.addEventListener('click', () => send(CONTINUE_PROMPT));
+    actions.appendChild(btn);
+    box.appendChild(actions);
+    return box;
+  }
+
+  function renderAssistant(bubble, data) {
+    bubble.innerHTML = '';
+    const trace = renderProcess(data);
+    if (trace) bubble.appendChild(trace);
+    const stopped = data.status === 'stopped';
+    if (stopped) {
+      bubble.appendChild(renderProgress(data));
+    } else {
+      const answer = el('div', 'answer');
+      if (data.answer) answer.innerHTML = renderMarkdown(String(data.answer));
+      else answer.textContent = '（没有返回文本回答）';
+      bubble.appendChild(answer);
+    }
+    const statusText = data.status === 'done' ? '完成' : data.status === 'stopped' ? '已停止（达到步数预算）' : String(data.status || '未知');
+    const meta = el('div', 'meta result-meta', statusText + ' · ' + (data.steps || 0) + '/' + (data.max_steps || '?') + ' 步');
+    bubble.appendChild(meta);
+    scrollToBottom();
+  }
+
+  function renderError(bubble, message) {
+    bubble.innerHTML = '';
+    bubble.appendChild(el('div', 'err-line', '请求失败：' + message));
+    scrollToBottom();
+  }
+
+  function readBudget() {
+    let value = parseInt(budgetInput ? budgetInput.value : '20', 10);
+    if (!Number.isFinite(value)) value = 20;
+    value = Math.max(1, Math.min(100, value));
+    if (budgetInput) budgetInput.value = String(value);
+    return value;
+  }
+
+  async function send(text) {
+    const message = (text !== undefined ? String(text) : input.value).trim();
+    if (!message || busy) return;
+    const maxSteps = readBudget();
+    busy = true;
+    sendBtn.disabled = true;
+    input.value = '';
+    autoGrow();
+    if (welcome && welcome.parentNode) welcome.remove();
+    addUser(message);
+    const bubble = addAssistantShell();
+    bubble.appendChild(el('div', 'meta', '运行中… 完成后会展示输入组装、模型决策、工具执行与回答'));
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({message: message, history: history, max_steps: maxSteps}),
+      });
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (!res.ok || !data || data.error) {
+        throw new Error((data && data.error) || ('HTTP ' + res.status));
+      }
+      renderAssistant(bubble, data);
+      if (Array.isArray(data.history)) history = data.history;
+    } catch (err) {
+      renderError(bubble, err && err.message ? err.message : String(err));
+    } finally {
+      busy = false;
+      sendBtn.disabled = false;
+      input.focus();
+    }
+  }
+
+  function reset() {
+    if (busy) return;
+    history = [];
+    chat.innerHTML = '';
+    chat.appendChild(welcome);
+    input.value = '';
+    autoGrow();
+    input.focus();
+  }
+
+  function autoGrow() {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+  }
+
+  sendBtn.addEventListener('click', () => send());
+  resetBtn.addEventListener('click', reset);
+  input.addEventListener('input', autoGrow);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  });
+  document.querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => send(chip.textContent));
+  });
+
+  fetch('/api/config').then(r => r.json()).then((cfg) => {
+    if (cfg && cfg.max_steps && budgetInput) budgetInput.value = cfg.max_steps;
+    if (cfg && cfg.model && modelBadge) modelBadge.textContent = '002 · 上下文治理 · ' + cfg.model;
+  }).catch(() => {});
+
+  input.focus();
+})();
+</script>
+</body>
+</html>
+

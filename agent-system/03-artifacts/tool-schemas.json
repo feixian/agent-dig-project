@@ -1,0 +1,297 @@
+{
+  "version": "0.1",
+  "notes": "示例工具契约，直接改。字段含义见 deep-dive-A-tool-contract.md。",
+  "tools": [
+    {
+      "name": "search_docs",
+      "description": "搜索内部手册、流程和 FAQ。当用户询问“怎么做/流程/规范”时使用；不要用于实时监控数据或工单状态。",
+      "when_to_use": [
+        "流程/规范/手册类问题",
+        "需要引用来源"
+      ],
+      "when_not_to_use": [
+        "实时指标",
+        "工单当前状态",
+        "需要写操作"
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "检索词，保留业务名词，不要加“请帮我”等客套话"
+          },
+          "top_k": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 5
+          },
+          "doc_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "runbook",
+                "policy",
+                "faq"
+              ]
+            },
+            "default": [
+              "runbook",
+              "policy",
+              "faq"
+            ]
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "output_shape": {
+        "results": [
+          {
+            "doc_id": "string",
+            "title": "string",
+            "snippet": "string",
+            "source": "string",
+            "score": "number",
+            "updated_at": "string"
+          }
+        ],
+        "truncated": "boolean",
+        "total_candidates": "integer"
+      },
+      "output_policy": {
+        "max_bytes": 4096,
+        "citation_required": true,
+        "dedupe": true,
+        "freshness_warn_days": 365
+      },
+      "side_effect": "read",
+      "idempotency": "not_applicable",
+      "permission_scope": [
+        "docs:read"
+      ],
+      "timeout_ms": 5000,
+      "retry": {
+        "max_attempts": 2,
+        "backoff": "exponential",
+        "retry_on": [
+          "timeout",
+          "5xx",
+          "rate_limit"
+        ]
+      },
+      "approval_required": false,
+      "error_codes": [
+        "TIMEOUT",
+        "RATE_LIMIT",
+        "UPSTREAM_5XX",
+        "INVALID_ARGUMENT",
+        "EMPTY_RESULT"
+      ],
+      "audit_fields": [
+        "query_hash",
+        "top_k",
+        "doc_ids",
+        "latency_ms",
+        "retry_count"
+      ],
+      "fallback": "返回空结果并明确说明未找到，不要编造；建议改问法或换数据源"
+    },
+    {
+      "name": "get_ticket",
+      "description": "按工单号获取工单状态、优先级、历史处理记录。只读。",
+      "when_to_use": [
+        "用户提到具体工单号",
+        "需要判断工单当前状态"
+      ],
+      "when_not_to_use": [
+        "没有工单号且无法确认",
+        "需要修改工单"
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}-[0-9]{4,8}$",
+            "description": "工单号，例如 OPS-10231"
+          }
+        },
+        "required": [
+          "ticket_id"
+        ]
+      },
+      "output_shape": {
+        "ticket_id": "string",
+        "status": "string",
+        "priority": "string",
+        "title": "string",
+        "assignee": "string",
+        "updated_at": "string",
+        "history": [
+          {
+            "at": "string",
+            "action": "string",
+            "by": "string"
+          }
+        ]
+      },
+      "output_policy": {
+        "max_bytes": 3072,
+        "drop_fields": [
+          "internal_notes",
+          "customer_pii"
+        ]
+      },
+      "side_effect": "read",
+      "idempotency": "not_applicable",
+      "permission_scope": [
+        "tickets:read"
+      ],
+      "timeout_ms": 3000,
+      "retry": {
+        "max_attempts": 2,
+        "backoff": "exponential",
+        "retry_on": [
+          "timeout",
+          "5xx"
+        ]
+      },
+      "approval_required": false,
+      "error_codes": [
+        "NOT_FOUND",
+        "FORBIDDEN",
+        "TIMEOUT",
+        "UPSTREAM_5XX",
+        "INVALID_ARGUMENT"
+      ],
+      "audit_fields": [
+        "ticket_id",
+        "status",
+        "latency_ms",
+        "retry_count"
+      ],
+      "fallback": "NOT_FOUND 时不要猜状态，直接问用户确认工单号"
+    },
+    {
+      "name": "update_ticket",
+      "description": "更新工单状态或负责人。写操作，必须提供 idempotency_key；高风险状态变更需要人工审批。",
+      "when_to_use": [
+        "已确认要变更工单状态/负责人",
+        "已有明确工单号与目标状态"
+      ],
+      "when_not_to_use": [
+        "信息不完整",
+        "未经用户或审批确认",
+        "批量修改"
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}-[0-9]{4,8}$"
+          },
+          "new_status": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "resolved",
+              "closed",
+              "escalated"
+            ]
+          },
+          "assignee": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "由编排层生成的 UUID，同一次业务意图复用同一个 key"
+          }
+        },
+        "required": [
+          "ticket_id",
+          "new_status",
+          "idempotency_key"
+        ]
+      },
+      "output_shape": {
+        "ticket_id": "string",
+        "previous_status": "string",
+        "new_status": "string",
+        "applied": "boolean",
+        "duplicate": "boolean"
+      },
+      "output_policy": {
+        "max_bytes": 2048,
+        "return_only": [
+          "applied",
+          "duplicate",
+          "new_status",
+          "error_code"
+        ]
+      },
+      "side_effect": "write",
+      "idempotency": {
+        "required": true,
+        "key_source": "orchestrator:uuid",
+        "ttl_hours": 24,
+        "duplicate_returns": "applied=false, duplicate=true"
+      },
+      "permission_scope": [
+        "tickets:write"
+      ],
+      "timeout_ms": 5000,
+      "retry": {
+        "max_attempts": 2,
+        "backoff": "exponential",
+        "retry_on": [
+          "timeout",
+          "5xx"
+        ],
+        "never_retry_on": [
+          "INVALID_ARGUMENT",
+          "FORBIDDEN"
+        ]
+      },
+      "approval_required": {
+        "statuses": [
+          "closed",
+          "escalated"
+        ],
+        "approver_role": "ops_lead",
+        "timeout_sec": 900,
+        "on_timeout": "abort_and_notify"
+      },
+      "error_codes": [
+        "NOT_FOUND",
+        "FORBIDDEN",
+        "CONFLICT",
+        "INVALID_ARGUMENT",
+        "TIMEOUT",
+        "UPSTREAM_5XX"
+      ],
+      "audit_fields": [
+        "ticket_id",
+        "previous_status",
+        "new_status",
+        "actor",
+        "idempotency_key",
+        "approval_id",
+        "latency_ms",
+        "retry_count"
+      ],
+      "fallback": "部分失败时返回 applied=false 与原因；不要重试非幂等路径；通知人工"
+    }
+  ]
+}
