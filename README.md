@@ -17,7 +17,8 @@
 - Artifact 存储与回读：`agent-lab/agentlab/artifacts.py`
 - 工具与校验：`agent-lab/agentlab/tools/`（5 个声明：read_file / write_file / list_dir / bash / read_tool_result）
 - 离线测试：`agent-lab/tests/`
-- 运行产物：`agent-lab/artifacts/artifacts.db`（默认 artifact store）、`agent-lab/traces/`
+- 一键验证：`scripts\test.cmd`（自动处理 Python 路径、UTF-8 与不写 pyc）
+- 运行产物（不入库）：`agent-lab/artifacts/artifacts.db`（完整工具结果存档，`result_id` 回读依赖）、`agent-lab/traces/`（审计 trace，归档保留，不自动删除）
 
 ## 架构
 
@@ -30,7 +31,9 @@
 - 项目宪章：`specs/constitution.md`
 - 进度看板：`specs/STATUS.md`
 - 已完成阶段：`specs/001-minimal-agent/spec.md`、`specs/002-context-governance/spec.md`
-- 下一阶段候选：003 会话级摘要 + token 预算（待立项）
+- 进行中：`specs/003-context-session-summary/spec.md`（L2b spec_draft，待确认后进入 plan/tasks）
+- 下一阶段候选：003 会话级摘要 + token/窗口预算（待立项）；004 审批与治理；005 状态持久化与恢复；006 SSE；007 artifact/trace 归档与保留策略
+- 宪章条款落地台账（含 2/3/6 延后豁免边界）：`specs/STATUS.md`
 
 > 旧的根目录文件已迁移到 `agent-system/`，避免同一概念出现两个版本。
 

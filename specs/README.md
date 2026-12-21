@@ -8,7 +8,9 @@
     ├─ constitution.md       # 项目宪章：跨阶段不变的硬约束
     ├─ STATUS.md             # 进度看板：唯一进度来源
     ├─ 000-template/         # 新阶段模板（spec / plan / tasks）
-    └─ 001-minimal-agent/    # 当前阶段
+    ├─ 001-minimal-agent/    # 已归档（done）
+    ├─ 002-context-governance/ # 最近完成阶段（done）
+    └─ 003-context-session-summary/ # 当前阶段（spec_draft）
        ├─ spec.md            # 要什么（不写实现）
        ├─ plan.md            # 怎么做（模块 / 接口 / 文件）
        └─ tasks.md           # 有序任务 + 状态 + 验收方式

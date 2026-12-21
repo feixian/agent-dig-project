@@ -50,6 +50,12 @@ agent-lab/
 
 换任意 OpenAI 兼容端点只需改模型相关环境变量，代码不用动。
 
+## 运行产物与保留策略
+
+- `agent-lab/artifacts/artifacts.db`：完整工具结果存档，`result_id` 回读依赖；属于本地运行数据，**不进入 Git**。不要直接删除，否则旧 trace 引用的 `result_id` 将无法回读；长期保留策略应是归档/压缩，而不是自动清理。
+- `agent-lab/traces/*.jsonl`：每次运行的结构化审计证据，可能包含 prompt 与工具输出，**不进入 Git**；需要长期留存时归档/压缩。
+- 两者当前都不会自动过期；artifact 存储目录可用 `ARTIFACT_DIR` 修改。仓库内仅保留脱敏证据摘要：`specs/002-context-governance/evidence/e2e-summary.json`。
+
 ## 运行
 
 在仓库根目录（本机 `python` 不在 PATH 时用完整路径
@@ -103,20 +109,31 @@ python agent-lab/app.py
 
 ## 测试
 
+推荐一键运行（自动查找 Python、设置 UTF-8、禁止写入 pyc）：
+
 ```bat
-python -m unittest discover -s agent-lab/tests -v
+scripts\test.cmd
 ```
 
-离线测试用脚本化 stub Model，不联网、不消耗额度；覆盖 artifact 存储/分页/并发、预算触发、钉住、类型化预览、回读、原文不变、事件字段与网页接口。2026-12-21 验证结果：**38 tests — OK**；全部 Python 编译通过；真实 `deepseek-flash` 5 文件长任务 7 步完成，模型调用 `read_tool_result` 回读被压缩结果并正确回答第 55 行标记，浏览器控制台 0 错误。
+等价手动命令（本机 `python` 不在 PATH 时使用完整路径）：
+
+```bat
+chcp 65001>nul
+set "PYTHONUTF8=1"
+set "PYTHONDONTWRITEBYTECODE=1"
+"%LOCALAPPDATA%\Programs\Python\Python311\python.exe" -B -m unittest discover -s agent-lab/tests -v
+```
+
+离线测试用脚本化 stub Model，不联网、不消耗额度；覆盖 artifact 存储/分页/并发、预算触发、钉住、类型化预览、回读、原文不变、事件字段与网页接口。2026-12-21 验证结果：`scripts\test.cmd` 实测 **Ran 38 tests in 7.795s — OK**；全部 Python 编译检查通过；真实 `deepseek-flash` 5 文件长任务 7 步完成，模型调用 `read_tool_result` 回读被压缩结果并正确回答第 55 行标记，浏览器控制台 0 错误。完整 trace/数据库仅本地保存，脱敏摘要见 `specs/002-context-governance/evidence/e2e-summary.json`。
 
 ## 本阶段故意不做
 
 - LLM 逐条摘要、L2b 会话级摘要、精确 token 预算（留到 003）
 - 向量数据库 / embedding / RAG / 跨会话长期记忆（L3）
 - Artifact 自动过期清理（当前只落盘；清理策略后续再加）
-- 审批 / 人工确认（`write_file` 与 `bash` 目前仅靠工作区限制、超时、输出上限兜底，不用于生产）
+- 审批 / 人工确认（`write_file` 与 `bash` 目前仅靠工作区限制、超时、输出上限兜底；按用户确认延后到 004，并已登记在 `specs/STATUS.md` 宪章条款台账；豁免边界：仅本机单用户实验用途，禁止生产/远程/无人值守）
 - 状态落盘 / 进程恢复
 - SSE 流式推送（当前请求完成后一次性返回过程事件）
-- 幂等 / 重试、评测平台、multi-agent
+- 幂等 / 重试（延后到 004，已登记）、评测平台、multi-agent
 
 后续路线与阶段任务草案见 `docs/context-management.md`；002 正式规格与证据见 `specs/002-context-governance/`。

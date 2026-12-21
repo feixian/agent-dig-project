@@ -18,8 +18,9 @@
 
 ### 离线测试与编译
 
-- 命令：`python -B -m unittest discover -s agent-lab/tests -v`
-- 结果：**Ran 38 tests — OK**（`test_artifacts.py` 6 项 + `test_loop.py` 22 项 + `test_openai_compat.py` 2 项 + `test_webapp.py` 8 项）。
+- 一键命令（推荐，2026-12-21 实际运行）：`scripts\test.cmd`
+- 等价手动命令：`chcp 65001>nul & set PYTHONUTF8=1& "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" -B -m unittest discover -s agent-lab\tests -v`
+- 结果：**Ran 38 tests in 7.795s — OK**（`test_artifacts.py` 6 项 + `test_loop.py` 22 项 + `test_openai_compat.py` 2 项 + `test_webapp.py` 8 项）。
 - 编译检查：`python -B -m py_compile` 覆盖 `agent-lab/agentlab/*.py`、`tools/*.py`、`llm/*.py`、`agent-lab/app.py`、`agent-lab/webapp.py`、`agent-lab/tests/*.py`，全部通过。
 - JS 语法检查：提取 `agent-lab/agentlab/web/index.html` 内联脚本并用 `node:vm` 编译，`JS syntax OK`。
 
@@ -46,6 +47,7 @@
   - 第 6 步模型调用 `read_tool_result(result_id="res_138b25b0aa25", start=0, end=4382)`；该调用自身 result_id=`res_06000a5f011a`，`source_result_id=res_138b25b0aa25`，状态 ok。
   - 浏览器答案：`NEEDLE_7Q9-ORBIT-4821`，并说明通过 `read_tool_result` 回读 `res_138b25b0aa25`；界面显示「7/20 步 · 工具 6 次 · 旧结果压缩省 11.4k 字符」、类型化预览与钉住策略；控制台 errors=[]。
   - SQLite 校验（`agent-lab/artifacts/artifacts.db`）：`DB_MATCH_FIRST=True`、`ORIGINAL_CHARS=4382`、`READBACK_SLICE_MATCH=True`、`READBACK_TOTAL=4382`、`TRUNCATED=False`、6 条 artifact 记录全部落盘。
+- 证据归档：完整 trace 与 SQLite 属于本地运行产物（已由 `.gitignore` 排除）；仓库内保留脱敏摘要与哈希 `specs/002-context-governance/evidence/e2e-summary.json`（trace sha256 `a282dc30...`，artifact DB 快照 sha256 `f715999d...`），长期策略见 `docs/context-management.md` 候选 007。
 
 ### 实现落地说明（相对 plan 草案的细化）
 

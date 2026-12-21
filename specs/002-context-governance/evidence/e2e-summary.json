@@ -1,0 +1,48 @@
+{
+  "phase": "002-context-governance",
+  "captured_on": "2026-12-21",
+  "kind": "sanitized-e2e-summary",
+  "note": "Full trace and SQLite DB are local runtime artifacts (ignored by Git). Hashes refer to the local capture.",
+  "trace_file": "web-20261221-140500-627522.jsonl",
+  "trace_sha256": "a282dc30335d71af0c387f3341858d17fb9a6f559a5dcdc8ceb2fe3a29eba0b1",
+  "event_counts": {
+    "context": 1,
+    "model": 7,
+    "tool": 6,
+    "final": 1
+  },
+  "model": "deepseek-flash",
+  "task": "依次读取 file1.txt-file5.txt 第一页；若 file1 被压缩，必须调用 read_tool_result 回读后回答第 55 行标记。",
+  "result": {
+    "status": "done",
+    "steps": 7,
+    "final_marker": "NEEDLE_7Q9-ORBIT-4821",
+    "tools": [
+      {"step": 1, "tool": "read_file", "result_id": "res_138b25b0aa25", "status": "ok"},
+      {"step": 2, "tool": "read_file", "result_id": "res_2da8e8763ff8", "status": "ok"},
+      {"step": 3, "tool": "read_file", "result_id": "res_5de72c7713c9", "status": "ok"},
+      {"step": 4, "tool": "read_file", "result_id": "res_9d9015757495", "status": "ok"},
+      {"step": 5, "tool": "read_file", "result_id": "res_6634e9320d93", "status": "ok"},
+      {"step": 6, "tool": "read_tool_result", "result_id": "res_06000a5f011a", "status": "ok"}
+    ],
+    "compaction": [
+      {"step": 5, "triggered": true, "compacted_tool_results": 1, "saved_chars": 3792},
+      {"step": 6, "triggered": true, "compacted_tool_results": 2, "saved_chars": 7574},
+      {"step": 7, "triggered": true, "compacted_tool_results": 3, "saved_chars": 11356}
+    ],
+    "readback": {
+      "source_result_id": "res_138b25b0aa25",
+      "start": 0,
+      "end": 4382,
+      "tool_result_id": "res_06000a5f011a",
+      "slice_match": true,
+      "total_chars": 4382,
+      "truncated": false
+    }
+  },
+  "local_artifact_db": {
+    "file": "agent-lab/artifacts/artifacts.db",
+    "sha256_at_capture": "f715999de6f8da275f2ab1600bae31717b8e4da89c4650bf41c707fe1179ce19",
+    "records": 6
+  }
+}
