@@ -1,9 +1,9 @@
-# 上下文与工具输出治理 · 设计笔记（002 已落地，面向 003+）
+# 上下文与工具输出治理 · 设计笔记（002/003 已落地，面向 004+）
 
-> 状态：design-note + 002 done（002 正式规格见 `specs/002-context-governance/`）  
-> 日期：2026-12-21  
-> 关联：`docs/architecture.md`、`specs/001-minimal-agent/`、`specs/002-context-governance/`、`specs/STATUS.md`、`agent-lab/agentlab/loop.py`、`agent-lab/agentlab/artifacts.py`、`agent-lab/agentlab/tools/builtin.py`  
-> 使用方式：本文保留 001 时期的讨论、主流做法与后续候选拆解；002 已按 SDD 完成并通过测试验证（结果见第 8 节）。下一步从第 7 节候选 003 起继续按 SDD 立项，候选编号与状态以 `specs/STATUS.md` 为准。
+> 状态：design-note + 002/003 done（正式规格见 `specs/002-context-governance/`、`specs/003-context-session-summary/`）  
+> 日期：2026-12-22  
+> 关联：`docs/architecture.md`、`specs/001-minimal-agent/`、`specs/002-context-governance/`、`specs/003-context-session-summary/`、`specs/STATUS.md`、`agent-lab/agentlab/loop.py`、`agent-lab/agentlab/artifacts.py`、`agent-lab/agentlab/context_budget.py`、`agent-lab/agentlab/summaries.py`  
+> 使用方式：本文保留 001 时期的讨论、主流做法与后续候选拆解；002 与 003 已按 SDD 完成并通过测试验证（结果见第 8 节）。下一步从第 7 节候选 004 起继续按 SDD 立项，候选编号与状态以 `specs/STATUS.md` 为准。
 
 ## 1. 结论摘要
 
@@ -13,6 +13,7 @@
 - 001 当前完成度：**L0 完成；L1 只做了机械截断与 hint，未做完整结果落盘、`result_id` 与回读工具；L2 只做了 L2a 最小版（最近 3 条工具结果完整，更早替换为 360 字符前缀预览）；L2b / L3 未做**。
 - 当前 360 字符预览是**机械前缀**，不是核心信息摘要，存在丢细节风险（例如 `bash` 的 `stderr` 在 JSON 后部时可能被截在预览外）。下一步优先补 L1 完整化与类型感知预览，不急着上向量库。
 - **002 已落地（2026-12-21）**：L1 完整化 + L2a 升级完成——工具结果以 `result_id` 落盘 SQLite、`read_tool_result` 分页回读、按 12000 字符预算触发压缩、保留最近 3 条并钉住最近错误/写入、类型化预览与网页透明展示；38 个离线测试与真实模型 5 文件长任务/浏览器验证通过。
+- **003 已落地（2026-12-22）**：L2b 会话级摘要 + token/窗口预算完成——可注入 `TokenCounter`（默认零依赖 `heuristic-v1`）估算 system + 工具 schema + 消息 + 预留输出；超过阈值时仅对旧轮次生成 8 字段结构化摘要并保存到 SQLite `summaries` 表，携带消息区间 / `result_id` / identifier 确定性引用；保留最近 N 轮与原文，摘要只替换模型输入副本；同覆盖区间缓存复用，失败/超时/非法输出降级 L2a；55 个离线测试、真实模型 4 轮 E2E 与浏览器验证通过（详见 `specs/003-context-session-summary/`）。
 
 ## 2. 协议层 vs 运行层
 
@@ -131,7 +132,7 @@
 
 **当前明确不做**：每条工具输出都调用 LLM 摘要；向量数据库；伪造或展示模型隐藏思维链；无条件删除历史。
 
-## 7. 后续阶段任务草案（003+；002 已完成）
+## 7. 后续阶段任务草案（004+；002/003 已完成）
 
 > 候选编号与状态以 `specs/STATUS.md` 为准；本节仅为立项前的设计输入草稿，不替代正式 spec。
 
@@ -148,9 +149,9 @@
 - **T5 Prompt + UI**：prompt 明确「compacted 结果是不完整的占位，需要细节请用 read_tool_result 回读」；UI 展示 `result_id`、预览类型、原文 artifact 位置、压缩前后字符数、哪些结果被钉住/保留完整；过程追踪仍显示实际发送消息预览。验收：浏览器可见并可解释每次压缩。
 - **T6 测试与评估**：补齐「小结果不压缩」「按阈值触发」「滑动窗口」「artifact 可取回完整原文」「按 ID 分页回读」「越权/非法参数拒绝」测试；增加长任务回归（读取 5+ 大文件后回答不丢关键信息）；对比改造前后 token 与步数。验收：全量单测通过 + 真实模型演示。
 
-### 候选 003：L2b 会话级摘要 + 可选子上下文隔离
+### 已归档草案 003：L2b 会话级摘要 + token/窗口预算（已落地；正式规格见 `specs/003-context-session-summary/`）
 
-> 本候选的阶段阐述（Why / 设计思考点 / 取舍 / 边界）见 `specs/003-context-session-summary/rationale.md`，正式规格见 `specs/003-context-session-summary/spec.md`。
+> 阶段阐述（Why / 设计思考点 / 取舍 / 边界）见 `specs/003-context-session-summary/rationale.md`，正式规格与验收证据见同目录 `spec.md` / `tasks.md` / `evidence/e2e-summary.json`；以下为立项前草案，保留作设计背景。
 
 - 计数单位：定义可注入的 `TokenCounter`；默认使用零依赖的保守估算函数（中文按更保守比例估算），精确 tokenizer 仅作为可选适配器，不强制第三方依赖；离线测试注入固定 stub，保证可复现。
 - 预算口径：统计 system prompt + 工具 schema + 历史消息 + 预留输出空间；接近模型上下文阈值（例如 60–80%）或 token 预算上限才触发，不每步都做；字符阈值保留为 L2a 的廉价前哨。
@@ -160,8 +161,8 @@
   - 关键 identifier 保留率断言：路径、id、数字、错误码、`result_id` 指针不得丢失（不能只测“摘要非空”）。
   - 原文必须先写入 artifact 数据库，并验证可通过 `result_id` 回读；这是摘要出错时唯一的恢复手段。
   - 摘要生成失败或超时必须降级到 L2a 确定性清理，不能抛错中断任务。
-- 可选 L2c：大范围探索交给 subagent，把结果收敛成报告，主线程只拿结论。
 - 评估：needle 测试（关键信息藏在长输出尾部/旧轮次）、多文件任务准确率、步数、token；不降准确率才默认开启，保留开关/回退。
+- 可选 L2c（subagent 子上下文隔离）：未纳入 003，留作后续候选，有真实需求再立项。
 
 ### 候选 004：审批与治理（宪章 2/3/6）
 
@@ -173,7 +174,7 @@
 ### 候选 005：状态持久化与恢复（宪章 10）
 
 - `state` dump/load、会话存储与刷新恢复；解决网页 history 仅在浏览器内存、超过 400 条或 1MB 上限的问题。
-- 与 003 的会话摘要/窗口预算协同；原文仍可从 artifact/trace 追溯。
+- 可复用 003 已落地的 `state.summaries` 与 `summaries` 表，避免每个请求重算摘要；原文仍可从 artifact/trace 追溯。
 
 ### 候选 006：SSE 流式推送过程事件
 
@@ -189,7 +190,7 @@
 - 确有模糊语义检索需求再加 embedding/向量库（第三方依赖届时再评估）；处理实体/事实去重、过期、冲突、权限与隐私。
 - 适用场景：跨会话记忆、长期助手、超大知识库；单会话编码 Agent 先用 L1/L2 足够。
 
-## 8. 002 决议与落地结果
+## 8. 002 / 003 决议与落地结果
 
 | # | 问题 | 最终决议（用户 2026-12-21 确认按默认推进） |
 |---|---|---|
@@ -207,9 +208,28 @@
 - 每次模型调用都从 `state.messages` 原文重算压缩；仅替换发给模型的副本；`state.messages` 与 trace 中结果始终完整。无 `result_id` 的旧历史降级为前缀预览并提示重新调用工具。
 - **验证证据（2026-12-21）**：全量离线 **38 tests — OK**；Python 文件编译与前端 JS 语法检查通过；真实 `deepseek-flash` 5 文件长任务 7 步完成，预算 12000 下第 5 步起压缩，模型调用 `read_tool_result` 回读 `res_138b25b0aa25` 后正确回答 `NEEDLE_7Q9-ORBIT-4821`；trace `agent-lab/traces/web-20261221-140500-627522.jsonl` 与 SQLite 对账一致；浏览器控制台 0 错误。详见 `specs/002-context-governance/tasks.md`。
 
+### 003：L2b 会话级摘要 + token/窗口预算（2026-12-22）
+
+| # | 问题 | 最终决议 / 落地口径 |
+|---|---|---|
+| 1 | 计数单位 | 可注入 `TokenCounter`；默认 `HeuristicTokenCounter`（`heuristic-v1`，零第三方依赖：ASCII 约 4 字符/token，非 ASCII 约 1 字符/token）；离线测试可注入固定 stub |
+| 2 | 预算与触发 | `MODEL_CONTEXT_TOKENS=64000`、`CONTEXT_TRIGGER_RATIO=0.75`（触发线 `trigger_tokens=48000`）、`RESERVED_OUTPUT_TOKENS=4096`、`L2B_KEEP_RECENT_TURNS=4`、`SUMMARY_TIMEOUT_SECONDS=30`；严格 `total_tokens > trigger_tokens` 才触发；002 的 L2a 字符策略保留为廉价前哨与降级路径 |
+| 3 | 摘要生成方式 | 复用当前模型，单次无工具（`tools=[]` 时不发送 `tools/tool_choice`）调用；版本化 prompt `l2b-summary-v1`；8 字段 JSON（goal/constraints/confirmed_facts/files/decisions/todos/open_questions/recent_errors）；摘要调用不计工具步数但记录耗时与 usage |
+| 4 | 摘要落盘与原文追溯 | 复用 `ARTIFACT_DIR/artifacts.db` 新增 `summaries` 表；`summary_id` 为 `sum_<12 hex>`；保存摘要 JSON、模板版本、覆盖消息区间、`result_id` 列表、旧段原文快照、token 估算与模型名；旧 `artifacts` 表与 `read_tool_result` 语义不变 |
+| 5 | 更新频率与缓存 | 每个模型调用重算预算；仅超阈值且存在旧段时生成；同覆盖区间在本进程内缓存成功/失败结果，命中时 `l2b.status=reused`（或复用失败降级）不重复调用摘要模型 |
+| 6 | 失败降级与验收 | 旧段 artifact 缺失/不匹配、摘要调用异常/超时、非法 JSON/字段、摘要不更短、落盘失败均记录 `l2b.status=degraded + degrade_reason` 并降级 L2a，不中断任务；identifier 保留率自动断言（正文或确定性指针必须 100%）；真实模型多轮 needle + `read_tool_result` 回读 + 浏览器展示 0 错误 |
+
+**落地细节**
+
+- 摘要只替换发给模型的临时副本：`model_messages = [system, summary_system_message] + model_messages[old_end:]`；`state.messages`、trace 与 artifact 原文始终不变，`input_preview` 用 `summary_injected/summary_id/summary_range` 标注注入行。
+- 旧段校验：旧段中每条 tool 消息必须可解析为带合法 `result_id` 的对象，且 `ArtifactStore.get_result_text(result_id)` 与其完全一致；否则不调用摘要模型，直接降级（`artifact_unavailable:res_xxx` 等）。
+- 摘要结构化校验 + 确定性 references（`message_range`、`result_ids`、`source_identifiers{paths,error_codes,key_numbers,key_literals}`）；`preservation.rate` 必须为 1.0，missing 非空即拒绝注入。
+- **验证证据（2026-12-22）**：`scripts\test.cmd` → **Ran 55 tests in 8.457s — OK**（002 原 38 项 + 003 新增 17 项）；Python 编译与内联 JS 语法通过；真实 `deepseek-flash` 4 轮 E2E：第 3 轮触发 L2b（`summary_id=sum_e4ff05ec7b06`，覆盖消息 `[1, 8)`，budget before 10185 → after 9165，`saved_tokens=1020`，identifier 13/13 保留率 100%），第 4 轮两次 `read_tool_result` 回读原文确认第 55 行 `NEEDLE_7Q9-ORBIT-4821` 与第 56 行 `status=NOT_FOUND critical_number=4821`，同覆盖区间缓存复用生效；浏览器实测 3 轮、控制台 0 错误。脱敏证据见 `specs/003-context-session-summary/evidence/e2e-summary.json`。
+
 ## 9. 变更记录
 
 - 2026-12-21 初稿：沉淀 001 后续讨论——协议层/运行层区别、L0–L3 主流做法、001 当前实现与风险、候选 002/003/004 任务草案、002 待确认问题。
 - 2026-12-21 002 落地回写：记录 002 六项决议、实现细化与测试/真实模型/浏览器验证结果；002 已标 done，后续候选转为 003/004。
 - 2026-12-21 002 收尾补强：Git 基线 + `.gitignore`；新增宪章条款台账与 2/3/6 延后豁免边界；`scripts/test.cmd` 一键验证；运行产物保留策略与脱敏 E2E 证据摘要；候选清单统一为 003（L2b）、004（审批与治理）、005（状态持久化）、006（SSE）、007（artifact/trace 归档）、008（L3）。
+- 2026-12-22 003 落地回写：记录 003 六项决议、实现细节与离线/真实模型/浏览器验证结果；003 标 done，候选清单转为 004+（004 建议优先）。
 

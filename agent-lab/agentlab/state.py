@@ -14,6 +14,7 @@ class AgentState:
     answer: str | None = None
     events: list = field(default_factory=list)
     progress: dict | None = None
+    summaries: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -24,5 +25,6 @@ class AgentState:
             'answer': self.answer,
             'events': self.events,
             'progress': self.progress,
+            'summaries': self.summaries,
         }
 

@@ -95,6 +95,7 @@ header.topbar { display:flex; align-items:center; justify-content:space-between;
 .call-args { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: #475569; word-break: break-all; }
 .summary-reason { flex: 1; min-width: 140px; color: #475569; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact-flag { background: #fef3c7; color: #92400e; border-radius: 4px; padding: 0 4px; margin-left: 4px; font-size: 10.5px; }
+.compact-flag.l2b { background: #e0e7ff; color: #3730a3; }
 .policy-note { font-size: 11.5px; color: #475569; line-height: 1.5; background: #f8fafc; border: 1px dashed var(--line); border-radius: 6px; padding: 5px 7px; margin-top: 5px; }
 .input-list { margin: 0; padding: 6px 8px 8px; list-style: none; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); }
 .input-item { font-size: 11.5px; line-height: 1.45; word-break: break-word; }
@@ -132,7 +133,7 @@ textarea:focus { border-color: var(--accent); }
 <body>
 <div class='app'>
   <header class='topbar'>
-    <div class='brand'>Agent Lab <span class='badge' id='modelBadge'>001 · 最小可用 Agent</span></div>
+    <div class='brand'>Agent Lab <span class='badge' id='modelBadge'>003 · 会话摘要与预算</span></div>
     <div class='controls'>
       <label class='budget-label'>步数预算 <input id='budget' type='number' min='1' max='100' value='20'></label>
       <button id='resetBtn' class='reset'>清空对话</button>
@@ -141,7 +142,7 @@ textarea:focus { border-color: var(--accent); }
   <main id='chat' class='chat'>
     <div class='welcome' id='welcome'>
       <h1>你好，我是你的 Agent</h1>
-      <p>我可以读文件、列目录、写文件、执行命令，并按 result_id 回读被压缩的历史工具结果。点开回复上方的“过程追踪”，可以看到输入组装、模型判断与最终决策、调用理由与参数、预算触发与类型化压缩预览。试试：</p>
+      <p>我可以读文件、列目录、写文件、执行命令，并按 result_id 回读被压缩的历史工具结果；长会话接近 token 阈值时会对旧轮次生成 L2b 摘要、保留最近轮次与原文指针。点开回复上方的“过程追踪”，可以看到输入组装、模型判断与最终决策、token 预算估算、L2a 类型化预览、L2b 摘要覆盖范围与失败降级原因。试试：</p>
       <div class='chips'>
         <button class='chip'>看看 README.md 讲了什么</button>
         <button class='chip'>列一下当前目录</button>
@@ -184,6 +185,30 @@ textarea:focus { border-color: var(--accent); }
   function formatChars(n) {
     const num = Number(n) || 0;
     return num >= 1000 ? (num / 1000).toFixed(1) + 'k 字符' : num + ' 字符';
+  }
+
+  function formatTokens(n) {
+    const num = Number(n) || 0;
+    return num >= 1000 ? (num / 1000).toFixed(1) + 'k tokens' : num + ' tokens';
+  }
+
+  function formatRange(range) {
+    if (!range || range.start == null || range.end == null) return '未知区间';
+    return '[' + range.start + ', ' + range.end + ')';
+  }
+
+  function l2bStatusLabel(l2b) {
+    if (!l2b) return '未提供';
+    const map = {
+      not_needed: '未触发（低于阈值）',
+      unavailable: '不可用（无更早轮次可摘要）',
+      generated: '已生成并注入摘要',
+      reused: '复用同区间摘要缓存',
+      degraded: '已降级到 L2a'
+    };
+    let text = map[l2b.status] || l2b.status || '未知';
+    if (l2b.degrade_reason) text += ' · 原因：' + l2b.degrade_reason;
+    return text;
   }
 
   function usageText(usage) {
@@ -334,6 +359,14 @@ textarea:focus { border-color: var(--accent); }
       if (cp.pin_last_write) pinParts.push('最近一条 write_file 结果');
       info.appendChild(kv('钉住规则', (pinParts.length ? pinParts.join('、') + '不参与淘汰' : '不钉住') + (cp.type_aware_preview ? ' · 类型感知预览' : ' · 前缀预览')));
       info.appendChild(kv('回读方式', '压缩信封带 result_id，调用 read_tool_result(result_id, start, end) 分页回读原文（默认 4096 / 最大跨度 8192 字符）'));
+      if (cp.model_context_tokens != null) {
+        info.appendChild(kv('Token 预算', '窗口 ' + cp.model_context_tokens + ' · 触发线 ' + cp.context_trigger_tokens + '（' + Math.round((cp.context_trigger_ratio || 0) * 100) + '%）· 输出预留 ' + cp.reserved_output_tokens + ' · 估算器 ' + (cp.token_counter || '未知')));
+        info.appendChild(kv('L2b 会话摘要', '超阈值只摘要更早连续轮次；保留最近 ' + cp.l2b_keep_recent_turns + ' 轮与最近 ' + cp.keep_recent_tool_results + ' 条工具结果完整；摘要超时 ' + cp.summary_timeout_seconds + 's，失败自动降级 L2a'));
+      }
+    }
+    if (ctx.context_budget && ctx.context_budget.breakdown) {
+      const b = ctx.context_budget.breakdown;
+      info.appendChild(kv('初始估算', 'system ' + b.system_tokens + ' + tools ' + b.tool_schema_tokens + ' + 消息 ' + b.conversation_tokens + ' = 输入 ' + b.input_tokens + '；加输出预留后 ' + b.total_tokens + ' tokens'));
     }
     body.appendChild(info);
 
@@ -404,6 +437,16 @@ textarea:focus { border-color: var(--accent); }
     if (ev.input_messages != null) metaParts.push('输入 ' + ev.input_messages + ' 条 / ' + formatChars(ev.input_chars || 0));
     const u = usageText(ev.usage);
     if (u) metaParts.push('token ' + u);
+    const budget = ev.context_budget || null;
+    const l2b = ev.l2b || null;
+    if (budget) {
+      metaParts.push('估算 ' + formatTokens(budget.total_tokens_before) + ' → ' + formatTokens(budget.total_tokens_after) + (budget.saved_tokens ? '（省 ' + formatTokens(budget.saved_tokens) + '）' : ''));
+    }
+    if (l2b) {
+      if (l2b.status === 'generated' || l2b.status === 'reused') metaParts.push('L2b ' + l2b.status + ' · ' + (l2b.summary_id || ''));
+      else if (l2b.degraded) metaParts.push('L2b 降级：' + (l2b.degrade_reason || '未知原因'));
+      else if (budget && budget.triggered) metaParts.push('L2b ' + l2b.status);
+    }
     const compaction = ev.context_compaction || null;
     if (compaction) {
       if (compaction.triggered) {
@@ -466,11 +509,15 @@ textarea:focus { border-color: var(--accent); }
     if (Array.isArray(ev.input_preview) && ev.input_preview.length) {
       const details = el('details', 'sub-card');
       const compactedCount = (compaction && compaction.compacted_tool_results) || 0;
-      details.appendChild(el('summary', '', '本次实际发送给模型的消息（' + ev.input_preview.length + ' 条' + (compactedCount ? '，含 ' + compactedCount + ' 条压缩后的旧工具结果' : '') + '）'));
+      const summaryRows = ev.input_preview.filter(m => m.summary_injected);
+      details.appendChild(el('summary', '', '本次实际发送给模型的消息（' + ev.input_preview.length + ' 条' + (compactedCount ? '，含 ' + compactedCount + ' 条 L2a 压缩旧工具结果' : '') + (summaryRows.length ? '，含 ' + summaryRows.length + ' 条 L2b 摘要注入' : '') + '）'));
       const list = el('ul', 'input-list');
       ev.input_preview.forEach((m) => {
         const item = el('li', 'input-item');
         item.appendChild(el('span', 'role-tag role-' + (m.role || 'other'), m.role || '?'));
+        if (m.summary_injected) {
+          item.appendChild(el('span', 'compact-flag l2b', 'L2b 摘要注入 · ' + (m.summary_id || '无 summary_id') + ' · 覆盖消息 ' + formatRange(m.summary_range)));
+        }
         if (m.compacted) {
           const typeText = m.preview_type === 'typed' ? '类型化预览' : '旧历史前缀预览';
           item.appendChild(el('span', 'compact-flag', typeText + (m.tool ? ' · ' + m.tool : '') + ' · ' + (m.result_id || '无 result_id')));
@@ -509,6 +556,59 @@ textarea:focus { border-color: var(--accent); }
       stepBox.appendChild(box);
     }
 
+    if (budget || l2b) {
+      const active = (budget && budget.saved_tokens > 0) || (l2b && (l2b.triggered || l2b.degraded));
+      const box = el('div', 'analysis-box ' + (active ? 'reasoning' : 'missing'));
+      box.appendChild(el('div', 'analysis-label', '④ Token 预算与会话摘要（L2b；只改发送给模型的副本）'));
+      if (budget) {
+        box.appendChild(el('div', '', '估算器 ' + (budget.token_counter || '未知') + ' · 窗口 ' + budget.model_context_tokens + ' · 触发线 ' + budget.context_trigger_tokens + '（' + Math.round((budget.context_trigger_ratio || 0) * 100) + '%）· 输出预留 ' + budget.reserved_output_tokens));
+        box.appendChild(el('div', '', '模型输入估算：' + formatTokens(budget.input_tokens_before) + ' + 预留 ' + formatTokens(budget.reserved_output_tokens) + ' = ' + formatTokens(budget.total_tokens_before) + ' → ' + formatTokens(budget.input_tokens_after) + ' + 预留 ' + formatTokens(budget.reserved_output_tokens) + ' = ' + formatTokens(budget.total_tokens_after) + '（窗口口径节省 ' + formatTokens(budget.saved_tokens) + '；' + (budget.still_over_threshold ? '仍高于阈值，继续保留最近轮次' : '已低于阈值') + '）'));
+        const before = budget.before || {};
+        const after = budget.after || {};
+        box.appendChild(el('div', 'meta', '拆分：before system ' + (before.system_tokens || 0) + ' / tools ' + (before.tool_schema_tokens || 0) + ' / 消息 ' + (before.conversation_tokens || 0) + ' → after system ' + (after.system_tokens || 0) + ' / tools ' + (after.tool_schema_tokens || 0) + ' / 消息 ' + (after.conversation_tokens || 0) + ' · 触发原因：' + (budget.trigger_reason || '未知')));
+      }
+      if (l2b) {
+        box.appendChild(el('div', '', 'L2b 状态：' + l2bStatusLabel(l2b) + ' · 保留最近 ' + (l2b.kept_recent_turns != null ? l2b.kept_recent_turns : '?') + ' 轮与最近 ' + (l2b.kept_recent_tool_results != null ? l2b.kept_recent_tool_results : '?') + ' 条工具结果原文'));
+        if (l2b.summary_id) {
+          box.appendChild(el('div', 'meta', 'summary_id: ' + l2b.summary_id + ' · 模板 ' + (l2b.template_version || '?') + ' · 覆盖消息 ' + (l2b.covered_start != null ? '[' + l2b.covered_start + ', ' + l2b.covered_end + ')' : '无') + (l2b.degraded ? ' · 降级原因 ' + l2b.degrade_reason : '')));
+        } else if (l2b.degraded) {
+          box.appendChild(el('div', 'meta', '降级原因: ' + l2b.degrade_reason));
+        }
+        if (l2b.covered_start != null && !l2b.summary_id) {
+          box.appendChild(el('div', 'meta', '计划覆盖消息 ' + '[' + l2b.covered_start + ', ' + l2b.covered_end + ')'));
+        }
+        if (Array.isArray(l2b.result_ids) && l2b.result_ids.length) {
+          box.appendChild(el('div', 'meta', '覆盖段 result_id: ' + l2b.result_ids.join(', ')));
+        }
+        const sc = l2b.summary_call;
+        if (sc) {
+          const scParts = ['状态 ' + (sc.status || '?'), '耗时 ' + (sc.latency_ms || 0) + 'ms', '摘要调用估算 ' + (sc.input_tokens_estimate || 0) + ' tokens'];
+          if (sc.usage) {
+            const su = usageText(sc.usage);
+            if (su) scParts.push('用量 ' + su);
+          }
+          if (sc.error) scParts.push('错误 ' + sc.error);
+          box.appendChild(el('div', 'meta', '摘要模型调用（不计工具步数）：' + scParts.join(' · ')));
+        }
+        if (l2b.summary) {
+          const summaryText = JSON.stringify(l2b.summary);
+          const safeSummary = summaryText.length > 1000 ? summaryText.slice(0, 1000) + '…' : summaryText;
+          box.appendChild(el('div', 'analysis-label', '已校验的结构化摘要（实际注入模型输入）：'));
+          box.appendChild(el('div', 'call-args', safeSummary));
+        }
+        if (l2b.references && l2b.references.source_identifiers) {
+          const refsText = JSON.stringify(l2b.references);
+          const safeRefs = refsText.length > 1000 ? refsText.slice(0, 1000) + '…' : refsText;
+          box.appendChild(el('div', 'analysis-label', '确定性可回查指针（result_id / 消息区间 / identifier 保留）：'));
+          box.appendChild(el('div', 'call-args', safeRefs));
+        }
+        if (l2b.preservation) {
+          box.appendChild(el('div', 'meta', 'identifier 保留率：' + Math.round((l2b.preservation.rate || 0) * 100) + '% · checked=' + (l2b.preservation.checked || 0) + ' · missing=' + JSON.stringify(l2b.preservation.missing || [])));
+        }
+      }
+      stepBox.appendChild(box);
+    }
+
     const toolsWrap = el('div', 'step-tools');
     stepBox.appendChild(toolsWrap);
     return { box: stepBox, toolsWrap: toolsWrap };
@@ -521,18 +621,26 @@ textarea:focus { border-color: var(--accent); }
     let totalTokens = 0;
     let totalLatency = 0;
     let lastCompaction = null;
+    let lastL2b = null;
     events.forEach((ev) => {
       if (ev.type === 'tool') toolCount++;
       if (ev.usage && ev.usage.total_tokens) totalTokens += ev.usage.total_tokens;
       if ((ev.type === 'model' || ev.type === 'tool') && ev.latency_ms) totalLatency += ev.latency_ms;
       if (ev.type === 'model' && ev.context_compaction && ev.context_compaction.compacted_tool_results > 0) lastCompaction = ev.context_compaction;
+      if (ev.type === 'model' && ev.l2b) {
+        if (ev.l2b.summary_call) {
+          if (ev.l2b.summary_call.usage && ev.l2b.summary_call.usage.total_tokens) totalTokens += ev.l2b.summary_call.usage.total_tokens;
+          if (ev.l2b.summary_call.latency_ms) totalLatency += ev.l2b.summary_call.latency_ms;
+        }
+        if (ev.l2b.triggered && ev.l2b.summary_id) lastL2b = ev.l2b;
+      }
     });
     const wrap = el('details', 'trace-panel');
     wrap.open = true;
     const sum = el('summary');
     sum.append(
       el('span', 'trace-title', '过程追踪'),
-      el('span', 'meta', (data.steps || 0) + '/' + (data.max_steps || '?') + ' 步 · 工具 ' + toolCount + ' 次 · 累计 ' + totalLatency + 'ms' + (totalTokens ? ' · tokens ' + totalTokens : '') + (lastCompaction ? ' · 旧结果压缩省 ' + formatChars(lastCompaction.saved_chars || 0) : ''))
+      el('span', 'meta', (data.steps || 0) + '/' + (data.max_steps || '?') + ' 步 · 工具 ' + toolCount + ' 次 · 累计 ' + totalLatency + 'ms' + (totalTokens ? ' · tokens ' + totalTokens : '') + (lastCompaction ? ' · L2a 省 ' + formatChars(lastCompaction.saved_chars || 0) : '') + (lastL2b ? ' · L2b ' + lastL2b.summary_id : ''))
     );
     wrap.appendChild(sum);
 
@@ -552,6 +660,9 @@ textarea:focus { border-color: var(--accent); }
         if (cp.pin_last_error) pinParts.push('最近错误');
         if (cp.pin_last_write) pinParts.push('最近 write_file');
         policyParts.push('上下文压缩：工具结果总字符 > ' + cp.tool_result_budget_chars + ' 时触发；保留最近 ' + cp.keep_recent_tool_results + ' 条完整，旧结果生成 ≤ ' + cp.old_tool_result_max_chars + ' 字符的' + (cp.type_aware_preview ? '类型感知预览' : '前缀预览') + (pinParts.length ? '；钉住' + pinParts.join('/') : '') + '；原文落盘可回读、不修改历史');
+        if (cp.model_context_tokens != null) {
+          policyParts.push('Token 预算：窗口 ' + cp.model_context_tokens + '；超过 ' + cp.context_trigger_tokens + '（比例 ' + cp.context_trigger_ratio + '）触发 L2b；输出预留 ' + cp.reserved_output_tokens + '；保留最近 ' + cp.l2b_keep_recent_turns + ' 轮；摘要超时 ' + cp.summary_timeout_seconds + 's，失败降级 L2a');
+        }
       }
       if (policyParts.length) body.appendChild(el('div', 'policy-note', policyParts.join('；')));
     }
@@ -683,7 +794,7 @@ textarea:focus { border-color: var(--accent); }
 
   fetch('/api/config').then(r => r.json()).then((cfg) => {
     if (cfg && cfg.max_steps && budgetInput) budgetInput.value = cfg.max_steps;
-    if (cfg && cfg.model && modelBadge) modelBadge.textContent = '002 · 上下文治理 · ' + cfg.model;
+    if (cfg && cfg.model && modelBadge) modelBadge.textContent = '003 · 会话摘要与预算 · ' + cfg.model;
   }).catch(() => {});
 
   input.focus();

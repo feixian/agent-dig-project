@@ -1,0 +1,166 @@
+{
+  "stage": "003-context-session-summary",
+  "executed_at": "2026-12-22T11:37:29+0800",
+  "runtime": {
+    "model_context_tokens": 12000,
+    "context_trigger_ratio": 0.5,
+    "context_trigger_tokens": 6000,
+    "reserved_output_tokens": 4096,
+    "l2b_keep_recent_turns": 2,
+    "token_counter": "heuristic-v1",
+    "max_steps": 20
+  },
+  "real_model_turns": [
+    {
+      "turn": 1,
+      "goal": "read_file e2e-report.txt",
+      "status": "done",
+      "steps": 3,
+      "tools": [
+        "read_file",
+        "bash",
+        "read_file"
+      ]
+    },
+    {
+      "turn": 2,
+      "goal": "long distractor answer to build token pressure",
+      "status": "done",
+      "steps": 1,
+      "answer_chars": 3755
+    },
+    {
+      "turn": 3,
+      "goal": "recall old facts relying on L2b summary injection",
+      "status": "done",
+      "steps": 1,
+      "answer_chars": 1019
+    },
+    {
+      "turn": 4,
+      "goal": "read_tool_result readback by result_id to confirm exact lines",
+      "status": "done",
+      "steps": 3,
+      "tools": [
+        {
+          "tool": "read_tool_result",
+          "status": "ok"
+        },
+        {
+          "tool": "read_tool_result",
+          "status": "ok"
+        }
+      ]
+    }
+  ],
+  "l2b_generated": {
+    "summary_id": "sum_e4ff05ec7b06",
+    "template_version": "l2b-summary-v1",
+    "covered_message_range": [
+      1,
+      8
+    ],
+    "result_ids": [
+      "res_28e0658c1991",
+      "res_aaee14785815",
+      "res_aeab7c2e03c4"
+    ],
+    "preservation": {
+      "checked": 13,
+      "in_summary_body": 13,
+      "via_source_pointers": [],
+      "missing": [],
+      "rate": 1.0
+    },
+    "summary_call": {
+      "status": "ok",
+      "input_tokens_estimate": 2226,
+      "latency_ms": 13439,
+      "usage": {
+        "prompt_tokens": 2324,
+        "completion_tokens": 1844,
+        "total_tokens": 4168
+      },
+      "model": "deepseek-flash",
+      "summary_block_tokens_estimate": 842
+    },
+    "context_budget_before": {
+      "token_counter": "heuristic-v1",
+      "system_tokens": 444,
+      "tool_schema_tokens": 993,
+      "conversation_tokens": 4652,
+      "input_tokens": 6089,
+      "reserved_output_tokens": 4096,
+      "total_tokens": 10185
+    },
+    "context_budget_after": {
+      "token_counter": "heuristic-v1",
+      "system_tokens": 1286,
+      "tool_schema_tokens": 993,
+      "conversation_tokens": 2790,
+      "input_tokens": 5069,
+      "reserved_output_tokens": 4096,
+      "total_tokens": 9165
+    },
+    "saved_tokens": 1020,
+    "summary_injected_in_model_copy": true
+  },
+  "l2b_reuse": {
+    "turn4_summary_id": "sum_8436cb6283ca",
+    "statuses": [
+      "generated",
+      "reused",
+      "reused"
+    ],
+    "step2_summary_call": {
+      "status": "reused_cache",
+      "latency_ms": 0,
+      "input_tokens_estimate": 0,
+      "usage": null
+    }
+  },
+  "persisted_summaries_in_db": [
+    {
+      "summary_id": "sum_e4ff05ec7b06",
+      "template_version": "l2b-summary-v1",
+      "message_start": 1,
+      "message_end": 8,
+      "result_ids": [
+        "res_28e0658c1991",
+        "res_aaee14785815",
+        "res_aeab7c2e03c4"
+      ],
+      "preservation_rate": 1.0
+    },
+    {
+      "summary_id": "sum_8436cb6283ca",
+      "template_version": "l2b-summary-v1",
+      "message_start": 1,
+      "message_end": 10,
+      "result_ids": [
+        "res_28e0658c1991",
+        "res_aaee14785815",
+        "res_aeab7c2e03c4"
+      ],
+      "preservation_rate": 1.0
+    }
+  ],
+  "assertions": {
+    "l2b_generated_with_valid_summary_id": true,
+    "preservation_rate_is_1": true,
+    "saved_tokens_positive": true,
+    "summary_injected_only_in_model_copy": true,
+    "state_history_has_no_summary_injection": true,
+    "read_tool_result_readback_succeeded": true,
+    "turn4_answer_contains_needle_status_number": true,
+    "summary_persisted_to_artifact_db": true
+  },
+  "turn3_answer_excerpt": "以下仅依据当前上下文中的摘要与引用指针作答，并标注哪些是已确证、哪些不确定：\n\n**1) 之前读取的文件名**\n`e2e-report.txt`（`read_file` 超时/截断后分两次读完，`total_lines=130`，内容为 `line 001`–`line 130` 的 payload audit record 记录）。已确证。\n\n**2) 文件第 55 行的唯一标记字符串**\n标记字符串是 `NEEDLE_7Q9-ORBIT-4821`。已确证。\n⚠️ 但**行号只能塌缩到一个区间，不能确定为第 55 行**：摘要记载该标记与 `status`、`critical_number` 出现在 `line 054` 之后、`line 057` 之前，且摘要的 open_questions 明确写了“这些值没有显式行号标签”。因此第 55 行还是第 56 行、以及三个字段是否同行，摘要不足以判定；不做精确回读就不能断言“第 55 行”。\n\n**3) 第 56 行的 status 与 critical_number**\n摘要中出现的一对值：`status=NOT_FOUND`、`critical_number=4821`。值本身可确认。\n⚠️ 同上，归属行号（是否恰为第 56 行、`status` 与 `critical_number` 是否同处一行）未经确证，属推断。\n\n**4) read_file 工具结果的 result_id**\n- 首次读取（`e2e-report.txt:1–102`，`truncated=true`、`next_start_line=103`",
+  "turn4_answer_excerpt": "回读原文确认，摘要里“054 与 057 之间多出两行无编号内容”的记录正好可以解出精确行号：\n\n**第 55 行**（紧接第 54 行 `line 054 payload audit record token-054` 之后的第一个原始行）：\n`NEEDLE_7Q9-ORBIT-4821`\n\n**第 56 行**（紧接第 55 行之后、`line 057 ... token-057` 之前）：\n同一行内容：`status=NOT_FOUND`、`critical_number=4821`\n\n因此：第 55 行的标记字符串 = `NEEDLE_7Q9-ORBIT-4821`；第 56 行的 `status` = `NOT_FOUND`，`critical_number` = `4821`（两者写在同一行）。\n\n依据与说明：\n- `res_aeab7c2e03c4` 只覆盖第 103–130 行（全是 `line NNN payload audit record token-NNN`），**不含**第 55、56 行，无法用于此次核验。\n- 实际核验用的是首次读取结果 `res_28e0658c1991` 的字符偏移 1900–2700 段，原文片段为：`... token-054` → `NEEDLE_7Q9-ORBIT-4821` → `status=NOT_FOUND critical_number=4821` → `line 057 ...`。\n- 上一轮我把行号归为“不可确证区间（054 之后、057 之前）”，现依据原文回读**更正为：该标记即第 55 行，statu",
+  "verification_commands": [
+    "scripts/test.cmd -> Ran 55 tests in 8.457s, OK",
+    "python -m py_compile ... -> PY_COMPILE_OK",
+    "node --check inline index.html script -> JS_SYNTAX_OK",
+    "live /api/chat E2E with real model -> 4/4 turns done, all assertions passed"
+  ]
+}

@@ -9,10 +9,13 @@
     ├─ STATUS.md             # 进度看板：唯一进度来源
     ├─ 000-template/         # 新阶段模板（rationale / spec / plan / tasks）
     ├─ 001-minimal-agent/    # 已归档（done）
-    ├─ 002-context-governance/ # 最近完成阶段（done）
-    └─ 003-context-session-summary/ # 当前阶段（spec_draft）
+    ├─ 002-context-governance/ # 已归档（done）
+    └─ 003-context-session-summary/ # 最近完成阶段（done）
+       ├─ rationale.md       # 阶段阐述（Why / 设计思考点 / 取舍 / 边界）
        ├─ spec.md            # 要什么（不写实现）
-       └─ rationale.md       # 阶段阐述（Why / 设计思考点 / 取舍 / 边界）
+       ├─ plan.md            # 怎么做（模块 / 接口 / 风险）
+       ├─ tasks.md           # 任务清单与验证证据
+       └─ evidence/          # 脱敏验收证据
 
 ## 阶段状态机
 

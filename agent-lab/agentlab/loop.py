@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import queue
+import threading
 import time
 
 from . import config
-from .artifacts import ArtifactStore
+from .artifacts import ArtifactStore, RESULT_ID_PATTERN
 from .config import DEFAULT_MAX_STEPS, MAX_STEP_BUDGET, MIN_STEP_BUDGET
+from .context_budget import HeuristicTokenCounter, estimate_request_tokens, evaluate_budget
 from .messages import (
     assistant_message,
     assistant_tool_calls_message,
@@ -16,6 +19,14 @@ from .messages import (
     user_message,
 )
 from .prompts import SYSTEM_PROMPT
+from .summaries import (
+    SUMMARY_PROMPT_VERSION,
+    SummaryValidationError,
+    build_summary_messages,
+    build_summary_record,
+    parse_summary_content,
+    render_summary_message,
+)
 from .state import AgentState
 from .tools.builtin import OUTPUT_POLICY
 from .tools.registry import TOOL_FUNCS, TOOLS
@@ -360,8 +371,143 @@ def compact_messages(
     return out, stats, flags
 
 
-def _input_preview(messages, flags, limit: int = 120) -> list:
+class SummaryCallTimeout(RuntimeError):
+    pass
+
+
+def _call_with_timeout(model, messages, tools, timeout_seconds):
+    try:
+        timeout = float(timeout_seconds)
+    except (TypeError, ValueError):
+        timeout = 0.0
+    if timeout <= 0:
+        return model.decide(messages, tools)
+    result_queue = queue.Queue(maxsize=1)
+
+    def worker():
+        try:
+            result_queue.put(('ok', model.decide(messages, tools)))
+        except Exception as exc:
+            result_queue.put(('error', exc))
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    try:
+        status, value = result_queue.get(timeout=timeout)
+    except queue.Empty as exc:
+        raise SummaryCallTimeout('摘要模型调用超时') from exc
+    if status == 'error':
+        raise value
+    return value
+
+
+def _old_segment_boundary(messages, keep_recent_turns: int):
+    if not messages:
+        return None
+    start_index = 1 if messages[0].get('role') == 'system' else 0
+    user_indices = [
+        index
+        for index in range(start_index, len(messages))
+        if messages[index].get('role') == 'user'
+    ]
+    keep = max(1, int(keep_recent_turns))
+    if len(user_indices) <= keep:
+        return None
+    old_end = user_indices[-keep]
+    if old_end <= start_index:
+        return None
+    return start_index, old_end
+
+
+def _validate_summary_sources(artifact_store, messages, start: int, end: int):
+    result_ids = []
+    errors = []
+    for message in list(messages or [])[start:end]:
+        if not isinstance(message, dict) or message.get('role') != 'tool':
+            continue
+        raw = _content_text(message.get('content'))
+        parsed = _parse_result(raw)
+        if not isinstance(parsed, dict):
+            errors.append('invalid_tool_result_json')
+            continue
+        result_id = parsed.get('result_id')
+        if not isinstance(result_id, str) or not RESULT_ID_PATTERN.fullmatch(result_id):
+            errors.append('missing_result_id')
+            continue
+        stored = artifact_store.get_result_text(result_id)
+        if stored is None:
+            errors.append('artifact_unavailable:' + result_id)
+            continue
+        if stored != raw:
+            errors.append('artifact_mismatch:' + result_id)
+            continue
+        if result_id not in result_ids:
+            result_ids.append(result_id)
+    return result_ids, errors
+
+
+def _compose_with_summary(model_messages, compacted_flags, old_end: int, summary_text: str):
+    summary_message = system_message(summary_text)
+    if model_messages and model_messages[0].get('role') == 'system':
+        out_messages = [model_messages[0], summary_message] + list(model_messages[old_end:])
+        out_flags = [False, False] + list(compacted_flags[old_end:])
+        summary_index = 1
+    else:
+        out_messages = [summary_message] + list(model_messages[old_end:])
+        out_flags = [False] + list(compacted_flags[old_end:])
+        summary_index = 0
+    return out_messages, out_flags, summary_index
+
+
+def _base_l2b_info(policy, budget_before) -> dict:
+    return {
+        'attempted': False,
+        'triggered': False,
+        'status': 'not_needed',
+        'trigger_reason': budget_before.get('trigger_reason'),
+        'summary_id': None,
+        'template_version': SUMMARY_PROMPT_VERSION,
+        'covered_start': None,
+        'covered_end': None,
+        'kept_recent_turns': policy.get('l2b_keep_recent_turns'),
+        'kept_recent_tool_results': policy.get('keep_recent_tool_results'),
+        'result_ids': [],
+        'degraded': False,
+        'degrade_reason': None,
+        'summary_call': None,
+        'summary': None,
+        'references': None,
+        'preservation': None,
+    }
+
+
+def _budget_event(before_breakdown, after_breakdown, policy) -> dict:
+    before_eval = evaluate_budget(before_breakdown, policy)
+    after_eval = evaluate_budget(after_breakdown, policy)
+    before_total = int(before_breakdown.get('total_tokens', 0))
+    after_total = int(after_breakdown.get('total_tokens', 0))
+    return {
+        'token_counter': before_breakdown.get('token_counter'),
+        'model_context_tokens': before_eval['model_context_tokens'],
+        'context_trigger_ratio': before_eval['context_trigger_ratio'],
+        'context_trigger_tokens': before_eval['context_trigger_tokens'],
+        'reserved_output_tokens': before_eval['reserved_output_tokens'],
+        'triggered': before_eval['triggered'],
+        'trigger_reason': before_eval['trigger_reason'],
+        'before': before_breakdown,
+        'after': after_breakdown,
+        'input_tokens_before': int(before_breakdown.get('input_tokens', 0)),
+        'total_tokens_before': before_total,
+        'input_tokens_after': int(after_breakdown.get('input_tokens', 0)),
+        'total_tokens_after': after_total,
+        'saved_tokens': max(0, before_total - after_total),
+        'still_over_threshold': after_eval['triggered'],
+    }
+
+
+def _input_preview(messages, flags, limit: int = 120, summary_info=None) -> list:
     rows = []
+    summary_index = summary_info.get('index') if isinstance(summary_info, dict) else None
     for i, message in enumerate(messages):
         compacted = bool(flags[i]) if i < len(flags) else False
         row = {
@@ -370,6 +516,11 @@ def _input_preview(messages, flags, limit: int = 120) -> list:
             'compacted': compacted,
             'preview': _preview_message(message, limit),
         }
+        if summary_index is not None and i == summary_index:
+            row['summary_injected'] = True
+            row['summary_id'] = summary_info.get('summary_id')
+            row['summary_range'] = summary_info.get('range')
+            row['preview_type'] = 'l2b_summary'
         if compacted:
             parsed = _parse_result(_content_text(message.get('content')))
             if isinstance(parsed, dict) and parsed.get('compacted'):
@@ -451,6 +602,261 @@ def _format_progress(progress: dict) -> str:
     return '\n'.join(lines)
 
 
+def _prepare_model_messages(
+    state,
+    artifact_store,
+    token_counter,
+    summary_model,
+    policy,
+    summary_cache,
+    step,
+):
+    model_messages, compaction, compacted_flags = compact_messages(
+        state.messages,
+        keep_recent=policy['keep_recent_tool_results'],
+        old_max_chars=policy['old_tool_result_max_chars'],
+        tool_result_budget_chars=policy['tool_result_budget_chars'],
+        pin_last_error=policy['pin_last_error'],
+        pin_last_write=policy['pin_last_write'],
+        type_aware_preview=policy['type_aware_preview'],
+    )
+    before_breakdown = estimate_request_tokens(
+        model_messages,
+        TOOLS,
+        token_counter=token_counter,
+        reserved_output_tokens=policy['reserved_output_tokens'],
+    )
+    before_eval = evaluate_budget(before_breakdown, policy)
+    l2b = _base_l2b_info(policy, before_eval)
+    after_messages = model_messages
+    after_flags = compacted_flags
+    summary_info = None
+
+    if before_eval['triggered']:
+        boundary = _old_segment_boundary(state.messages, policy['l2b_keep_recent_turns'])
+        if boundary is None:
+            l2b['status'] = 'unavailable'
+            l2b['trigger_reason'] = 'only_recent_turns'
+        else:
+            old_start, old_end = boundary
+            l2b['covered_start'] = old_start
+            l2b['covered_end'] = old_end
+            result_ids, source_errors = _validate_summary_sources(
+                artifact_store,
+                state.messages,
+                old_start,
+                old_end,
+            )
+            l2b['result_ids'] = result_ids
+            cache_key = (old_start, old_end)
+            if source_errors:
+                reason = source_errors[0]
+                l2b['status'] = 'degraded'
+                l2b['degraded'] = True
+                l2b['degrade_reason'] = reason
+                summary_cache[cache_key] = {'ok': False, 'reason': reason, 'summary_call': None}
+            elif cache_key in summary_cache:
+                cached = summary_cache[cache_key]
+                if cached.get('ok'):
+                    summary_text = render_summary_message(cached['record'], cached['summary_id'])
+                    candidate_messages, candidate_flags, summary_index = _compose_with_summary(
+                        model_messages,
+                        compacted_flags,
+                        old_end,
+                        summary_text,
+                    )
+                    after_messages = candidate_messages
+                    after_flags = candidate_flags
+                    summary_info = {
+                        'index': summary_index,
+                        'summary_id': cached['summary_id'],
+                        'range': {'start': old_start, 'end': old_end},
+                    }
+                    l2b['status'] = 'reused'
+                    l2b['triggered'] = True
+                    l2b['summary_id'] = cached['summary_id']
+                    l2b['summary'] = cached['record'].get('summary')
+                    l2b['references'] = cached['record'].get('references')
+                    l2b['preservation'] = cached['record'].get('preservation')
+                    l2b['summary_call'] = {
+                        'status': 'reused_cache',
+                        'latency_ms': 0,
+                        'input_tokens_estimate': 0,
+                        'usage': None,
+                    }
+                else:
+                    l2b['status'] = 'degraded'
+                    l2b['degraded'] = True
+                    l2b['degrade_reason'] = cached.get('reason')
+                    l2b['summary_call'] = cached.get('summary_call')
+            else:
+                l2b['attempted'] = True
+                summary_messages = build_summary_messages(
+                    model_messages,
+                    old_start,
+                    old_end,
+                    result_ids,
+                )
+                summary_input_estimate = estimate_request_tokens(
+                    summary_messages,
+                    [],
+                    token_counter=token_counter,
+                    reserved_output_tokens=0,
+                )['input_tokens']
+                model_name = (
+                    getattr(summary_model, 'model', None)
+                    or getattr(summary_model, 'name', None)
+                    or type(summary_model).__name__
+                )
+                summary_call = {
+                    'status': 'ok',
+                    'input_tokens_estimate': summary_input_estimate,
+                    'latency_ms': 0,
+                    'usage': None,
+                    'model': model_name,
+                }
+                started_summary = time.perf_counter()
+                stage = 'summary_model_call'
+                explicit_reason = None
+                try:
+                    decision = _call_with_timeout(
+                        summary_model,
+                        summary_messages,
+                        [],
+                        policy['summary_timeout_seconds'],
+                    )
+                    if not isinstance(decision, dict):
+                        raise SummaryValidationError('摘要模型返回不是对象')
+                    usage = decision.get('usage')
+                    if isinstance(usage, dict):
+                        summary_call['usage'] = usage
+                    stage = 'summary_parse'
+                    if decision.get('type') == 'tool' or decision.get('tool_calls'):
+                        raise SummaryValidationError('摘要模型返回了工具调用')
+                    content = decision.get('content')
+                    if not isinstance(content, str) or not content.strip():
+                        alt_content = decision.get('answer')
+                        content = alt_content if isinstance(alt_content, str) else ''
+                    fields = parse_summary_content(content)
+                    record = build_summary_record(
+                        fields,
+                        message_start=old_start,
+                        message_end=old_end,
+                        result_ids=result_ids,
+                        original_messages=state.messages,
+                    )
+                    summary_id = artifact_store.new_summary_id()
+                    summary_text = render_summary_message(record, summary_id)
+                    candidate_messages, candidate_flags, summary_index = _compose_with_summary(
+                        model_messages,
+                        compacted_flags,
+                        old_end,
+                        summary_text,
+                    )
+                    candidate_breakdown = estimate_request_tokens(
+                        candidate_messages,
+                        TOOLS,
+                        token_counter=token_counter,
+                        reserved_output_tokens=policy['reserved_output_tokens'],
+                    )
+                    if int(candidate_breakdown['total_tokens']) >= int(before_breakdown['total_tokens']):
+                        explicit_reason = 'summary_not_smaller'
+                        raise SummaryValidationError('summary_not_smaller')
+                    stage = 'summary_persist'
+                    original_slice = state.messages[old_start:old_end]
+                    artifact_store.save_summary(
+                        summary_id,
+                        template_version=record['template_version'],
+                        message_start=old_start,
+                        message_end=old_end,
+                        result_ids=result_ids,
+                        summary=record,
+                        original_messages=original_slice,
+                        token_estimate=summary_input_estimate,
+                        model=model_name,
+                    )
+                    summary_call['latency_ms'] = int((time.perf_counter() - started_summary) * 1000)
+                    summary_call['summary_block_tokens_estimate'] = estimate_request_tokens(
+                        [system_message(summary_text)],
+                        [],
+                        token_counter=token_counter,
+                        reserved_output_tokens=0,
+                    )['input_tokens']
+                    after_messages = candidate_messages
+                    after_flags = candidate_flags
+                    summary_info = {
+                        'index': summary_index,
+                        'summary_id': summary_id,
+                        'range': {'start': old_start, 'end': old_end},
+                    }
+                    summary_cache[cache_key] = {
+                        'ok': True,
+                        'summary_id': summary_id,
+                        'record': record,
+                        'summary_call': summary_call,
+                    }
+                    state.summaries.append({
+                        'summary_id': summary_id,
+                        'template_version': record['template_version'],
+                        'message_start': old_start,
+                        'message_end': old_end,
+                        'result_ids': list(result_ids),
+                        'original_chars': len(json.dumps(original_slice, ensure_ascii=False)),
+                        'token_estimate': summary_input_estimate,
+                        'preservation_rate': record['preservation']['rate'],
+                        'created_step': step,
+                    })
+                    l2b['status'] = 'generated'
+                    l2b['triggered'] = True
+                    l2b['summary_id'] = summary_id
+                    l2b['summary'] = record.get('summary')
+                    l2b['references'] = record.get('references')
+                    l2b['preservation'] = record.get('preservation')
+                    l2b['summary_call'] = summary_call
+                except Exception as exc:
+                    summary_call['latency_ms'] = int((time.perf_counter() - started_summary) * 1000)
+                    summary_call['status'] = 'error'
+                    summary_call['error'] = str(exc)
+                    if isinstance(exc, SummaryCallTimeout):
+                        reason = 'summary_timeout'
+                    elif explicit_reason:
+                        reason = explicit_reason
+                    elif stage == 'summary_model_call':
+                        reason = 'summary_model_error'
+                    elif stage == 'summary_parse':
+                        reason = 'invalid_summary_output'
+                    elif stage == 'summary_persist':
+                        reason = 'summary_persist_failed'
+                    else:
+                        reason = 'summary_generation_failed'
+                    summary_call['error_type'] = reason
+                    summary_cache[cache_key] = {
+                        'ok': False,
+                        'reason': reason,
+                        'summary_call': summary_call,
+                    }
+                    l2b['status'] = 'degraded'
+                    l2b['degraded'] = True
+                    l2b['degrade_reason'] = reason
+                    l2b['summary_call'] = summary_call
+
+    after_breakdown = estimate_request_tokens(
+        after_messages,
+        TOOLS,
+        token_counter=token_counter,
+        reserved_output_tokens=policy['reserved_output_tokens'],
+    )
+    budget_info = _budget_event(before_breakdown, after_breakdown, policy)
+    input_preview = _input_preview(after_messages, after_flags, summary_info=summary_info)
+    return {
+        'messages': after_messages,
+        'compaction': compaction,
+        'budget': budget_info,
+        'l2b': l2b,
+        'input_preview': input_preview,
+    }
+
+
 def run(
     task: str,
     model,
@@ -460,6 +866,8 @@ def run(
     trace_path=None,
     history=None,
     artifact_store=None,
+    token_counter=None,
+    summary_model=None,
 ) -> AgentState:
     try:
         max_steps = int(max_steps)
@@ -467,7 +875,14 @@ def run(
         max_steps = DEFAULT_MAX_STEPS
     max_steps = max(MIN_STEP_BUDGET, min(max_steps, MAX_STEP_BUDGET))
 
+    token_counter = token_counter if token_counter is not None else HeuristicTokenCounter()
+    summary_model = summary_model if summary_model is not None else model
     policy = config.context_policy()
+    policy['token_counter'] = (
+        getattr(token_counter, 'name', None)
+        or type(token_counter).__name__
+    )
+    summary_cache = {}
     if artifact_store is None:
         artifact_store = ArtifactStore(config.artifact_db_path())
     executors = dict(TOOL_FUNCS)
@@ -490,6 +905,16 @@ def run(
                 'description': fn.get('description'),
                 'parameters': fn.get('parameters'),
             })
+        initial_breakdown = estimate_request_tokens(
+            messages,
+            TOOLS,
+            token_counter=token_counter,
+            reserved_output_tokens=policy['reserved_output_tokens'],
+        )
+        initial_budget = {
+            'breakdown': initial_breakdown,
+            **evaluate_budget(initial_breakdown, policy),
+        }
         state.events.append(tracer.emit({
             'step': 0,
             'type': 'context',
@@ -515,6 +940,7 @@ def run(
                 'max_steps': max_steps,
                 'output_policy': dict(OUTPUT_POLICY),
                 'context_policy': dict(policy),
+                'context_budget': initial_budget,
             },
         }))
 
@@ -540,16 +966,20 @@ def run(
 
             state.steps += 1
             step = state.steps
-            model_messages, compaction, compacted_flags = compact_messages(
-                state.messages,
-                keep_recent=policy['keep_recent_tool_results'],
-                old_max_chars=policy['old_tool_result_max_chars'],
-                tool_result_budget_chars=policy['tool_result_budget_chars'],
-                pin_last_error=policy['pin_last_error'],
-                pin_last_write=policy['pin_last_write'],
-                type_aware_preview=policy['type_aware_preview'],
+            prepared = _prepare_model_messages(
+                state,
+                artifact_store,
+                token_counter,
+                summary_model,
+                policy,
+                summary_cache,
+                step,
             )
-            input_preview = _input_preview(model_messages, compacted_flags)
+            model_messages = prepared['messages']
+            compaction = prepared['compaction']
+            context_budget = prepared['budget']
+            l2b = prepared['l2b']
+            input_preview = prepared['input_preview']
             input_messages = len(model_messages)
             input_chars = _messages_chars(model_messages)
             started = time.perf_counter()
@@ -567,6 +997,8 @@ def run(
                     'input_messages': input_messages,
                     'input_chars': input_chars,
                     'context_compaction': compaction,
+                    'context_budget': context_budget,
+                    'l2b': l2b,
                     'input_preview': input_preview,
                 }))
                 raise
@@ -595,6 +1027,8 @@ def run(
                     'input_messages': input_messages,
                     'input_chars': input_chars,
                     'context_compaction': compaction,
+                    'context_budget': context_budget,
+                    'l2b': l2b,
                     'input_preview': input_preview,
                 }))
                 state.answer = answer
@@ -646,6 +1080,8 @@ def run(
                 'input_messages': input_messages,
                 'input_chars': input_chars,
                 'context_compaction': compaction,
+                'context_budget': context_budget,
+                'l2b': l2b,
                 'input_preview': input_preview,
             }))
 

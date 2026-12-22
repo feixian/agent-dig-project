@@ -13,7 +13,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agentlab.artifacts import ArtifactStore, DEFAULT_READ_CHARS, MAX_READ_SPAN, RESULT_ID_PATTERN
+from agentlab.artifacts import (
+    ArtifactStore,
+    DEFAULT_READ_CHARS,
+    MAX_READ_SPAN,
+    RESULT_ID_PATTERN,
+    SUMMARY_ID_PATTERN,
+)
 from agentlab.tools.registry import TOOL_FUNCS, TOOL_SCHEMAS, TOOLS
 from agentlab.tools.validate import validate_tool_call
 
@@ -146,6 +152,103 @@ class ArtifactStoreTests(unittest.TestCase):
 
         ok = validate_tool_call('read_tool_result', {'result_id': 'res_0123456789ab', 'start': 0, 'end': 100, 'reason': 'x'})
         self.assertIsNone(ok)
+
+    def test_summary_id_format_save_get_roundtrip_and_validation(self):
+        ids = {self.store.new_summary_id() for _ in range(100)}
+        self.assertEqual(len(ids), 100)
+        for summary_id in ids:
+            self.assertRegex(summary_id, SUMMARY_ID_PATTERN)
+        self.assertIsNone(self.store.get_summary('sum_000000000000'))
+        self.assertIsNone(self.store.get_summary('bad-id'))
+
+        summary_id = self.store.new_summary_id()
+        record = {
+            'template_version': 'l2b-summary-v1',
+            'summary': {
+                'goal': '测试摘要',
+                'constraints': [],
+                'confirmed_facts': ['事实一'],
+                'files': ['src/app.py:55 — 目标行'],
+                'decisions': [],
+                'todos': [],
+                'open_questions': [],
+                'recent_errors': [],
+            },
+            'references': {
+                'message_range': {'start': 1, 'end': 4, 'message_count': 3},
+                'result_ids': ['res_0123456789ab'],
+            },
+        }
+        originals = [
+            {'role': 'user', 'content': '旧问题'},
+            {'role': 'assistant', 'content': '旧回答'},
+            {'role': 'tool', 'tool_call_id': 'c1', 'content': '{"result_id":"res_0123456789ab"}'},
+        ]
+        self.store.save_summary(
+            summary_id,
+            template_version='l2b-summary-v1',
+            message_start=1,
+            message_end=4,
+            result_ids=['res_0123456789ab'],
+            summary=record,
+            original_messages=originals,
+            token_estimate=321,
+            model='test-model',
+        )
+        loaded = self.store.get_summary(summary_id)
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded['summary_id'], summary_id)
+        self.assertEqual(loaded['template_version'], 'l2b-summary-v1')
+        self.assertEqual(loaded['message_start'], 1)
+        self.assertEqual(loaded['message_end'], 4)
+        self.assertEqual(loaded['result_ids'], ['res_0123456789ab'])
+        self.assertEqual(loaded['summary'], record)
+        self.assertEqual(loaded['original_messages'], originals)
+        self.assertEqual(loaded['token_estimate'], 321)
+        self.assertEqual(loaded['model'], 'test-model')
+        self.assertEqual(loaded['original_chars'], len(json.dumps(originals, ensure_ascii=False)))
+
+        bad_calls = [
+            lambda: self.store.save_summary(
+                'bad-id',
+                template_version='l2b-summary-v1',
+                message_start=0,
+                message_end=1,
+                result_ids=[],
+                summary=record,
+                original_messages=originals,
+            ),
+            lambda: self.store.save_summary(
+                self.store.new_summary_id(),
+                template_version='',
+                message_start=0,
+                message_end=1,
+                result_ids=[],
+                summary=record,
+                original_messages=originals,
+            ),
+            lambda: self.store.save_summary(
+                self.store.new_summary_id(),
+                template_version='l2b-summary-v1',
+                message_start=2,
+                message_end=1,
+                result_ids=[],
+                summary=record,
+                original_messages=originals,
+            ),
+            lambda: self.store.save_summary(
+                self.store.new_summary_id(),
+                template_version='l2b-summary-v1',
+                message_start=0,
+                message_end=1,
+                result_ids=['bad-result-id'],
+                summary=record,
+                original_messages=originals,
+            ),
+        ]
+        for call in bad_calls:
+            with self.assertRaises(ValueError):
+                call()
 
 
 if __name__ == '__main__':

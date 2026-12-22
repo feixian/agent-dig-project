@@ -158,6 +158,7 @@ class AgentHandler(BaseHTTPRequestHandler):
             'progress': state.progress,
             'events': state.events,
             'history': state.messages[1:],
+            'summaries': state.summaries,
             'model': cfg.model,
         })
 

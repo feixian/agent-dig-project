@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .context_budget import HeuristicTokenCounter
+
 DEFAULT_BASE_URL = 'http://127.0.0.1:57321/v1'
 DEFAULT_MODEL = 'deepseek-flash'
 DEFAULT_MAX_STEPS = 20
@@ -21,6 +23,22 @@ MIN_OLD_TOOL_RESULT_MAX_CHARS = 120
 MAX_OLD_TOOL_RESULT_MAX_CHARS = 2000
 MIN_TOOL_RESULT_BUDGET_CHARS = 1000
 MAX_TOOL_RESULT_BUDGET_CHARS = 200000
+
+DEFAULT_MODEL_CONTEXT_TOKENS = 64000
+MIN_MODEL_CONTEXT_TOKENS = 1024
+MAX_MODEL_CONTEXT_TOKENS = 2000000
+DEFAULT_CONTEXT_TRIGGER_RATIO = 0.75
+MIN_CONTEXT_TRIGGER_RATIO = 0.10
+MAX_CONTEXT_TRIGGER_RATIO = 0.95
+DEFAULT_RESERVED_OUTPUT_TOKENS = 4096
+MIN_RESERVED_OUTPUT_TOKENS = 128
+MAX_RESERVED_OUTPUT_TOKENS = 32768
+DEFAULT_L2B_KEEP_RECENT_TURNS = 4
+MIN_L2B_KEEP_RECENT_TURNS = 1
+MAX_L2B_KEEP_RECENT_TURNS = 50
+DEFAULT_SUMMARY_TIMEOUT_SECONDS = 30
+MIN_SUMMARY_TIMEOUT_SECONDS = 1
+MAX_SUMMARY_TIMEOUT_SECONDS = 300
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -42,6 +60,11 @@ class Config:
     tool_result_budget_chars: int
     artifact_dir: Path
     artifact_db_path: Path
+    model_context_tokens: int
+    context_trigger_ratio: float
+    reserved_output_tokens: int
+    l2b_keep_recent_turns: int
+    summary_timeout_seconds: int
 
 
 def workspace_dir() -> Path:
@@ -53,6 +76,16 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
     try:
         value = int(os.environ.get(name, str(default)))
     except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(value, maximum))
+
+
+def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
+    try:
+        value = float(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    if value != value:
         value = default
     return max(minimum, min(value, maximum))
 
@@ -93,6 +126,56 @@ def artifact_db_path() -> Path:
     return artifact_dir() / 'artifacts.db'
 
 
+def model_context_tokens() -> int:
+    return _env_int(
+        'MODEL_CONTEXT_TOKENS',
+        DEFAULT_MODEL_CONTEXT_TOKENS,
+        MIN_MODEL_CONTEXT_TOKENS,
+        MAX_MODEL_CONTEXT_TOKENS,
+    )
+
+
+def context_trigger_ratio() -> float:
+    return _env_float(
+        'CONTEXT_TRIGGER_RATIO',
+        DEFAULT_CONTEXT_TRIGGER_RATIO,
+        MIN_CONTEXT_TRIGGER_RATIO,
+        MAX_CONTEXT_TRIGGER_RATIO,
+    )
+
+
+def reserved_output_tokens() -> int:
+    value = _env_int(
+        'RESERVED_OUTPUT_TOKENS',
+        DEFAULT_RESERVED_OUTPUT_TOKENS,
+        MIN_RESERVED_OUTPUT_TOKENS,
+        MAX_RESERVED_OUTPUT_TOKENS,
+    )
+    return min(value, model_context_tokens() // 2)
+
+
+def context_trigger_tokens() -> int:
+    return max(1, int(model_context_tokens() * context_trigger_ratio()))
+
+
+def l2b_keep_recent_turns() -> int:
+    return _env_int(
+        'L2B_KEEP_RECENT_TURNS',
+        DEFAULT_L2B_KEEP_RECENT_TURNS,
+        MIN_L2B_KEEP_RECENT_TURNS,
+        MAX_L2B_KEEP_RECENT_TURNS,
+    )
+
+
+def summary_timeout_seconds() -> int:
+    return _env_int(
+        'SUMMARY_TIMEOUT_SECONDS',
+        DEFAULT_SUMMARY_TIMEOUT_SECONDS,
+        MIN_SUMMARY_TIMEOUT_SECONDS,
+        MAX_SUMMARY_TIMEOUT_SECONDS,
+    )
+
+
 def context_policy() -> dict:
     return {
         'keep_recent_tool_results': keep_recent_tool_results(),
@@ -101,6 +184,13 @@ def context_policy() -> dict:
         'pin_last_error': True,
         'pin_last_write': True,
         'type_aware_preview': True,
+        'model_context_tokens': model_context_tokens(),
+        'context_trigger_ratio': context_trigger_ratio(),
+        'context_trigger_tokens': context_trigger_tokens(),
+        'reserved_output_tokens': reserved_output_tokens(),
+        'l2b_keep_recent_turns': l2b_keep_recent_turns(),
+        'summary_timeout_seconds': summary_timeout_seconds(),
+        'token_counter': HeuristicTokenCounter.name,
     }
 
 
@@ -127,5 +217,10 @@ def load_config() -> Config:
         tool_result_budget_chars=tool_result_budget_chars(),
         artifact_dir=artifact_dir(),
         artifact_db_path=artifact_db_path(),
+        model_context_tokens=model_context_tokens(),
+        context_trigger_ratio=context_trigger_ratio(),
+        reserved_output_tokens=reserved_output_tokens(),
+        l2b_keep_recent_turns=l2b_keep_recent_turns(),
+        summary_timeout_seconds=summary_timeout_seconds(),
     )
 

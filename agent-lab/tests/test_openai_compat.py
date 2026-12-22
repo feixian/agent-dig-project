@@ -70,6 +70,30 @@ class OpenAIModelTests(unittest.TestCase):
         self.assertEqual(decision['answer'], '答案')
         self.assertEqual(decision['usage'], {'total_tokens': 3})
 
+    def test_empty_tools_omits_tools_and_tool_choice_from_payload(self):
+        captured = []
+        payload = {
+            'choices': [{'message': {'role': 'assistant', 'content': '{}'}}],
+        }
+        original = openai_compat.urllib.request.urlopen
+
+        def fake_urlopen(req, timeout=60):
+            captured.append(json.loads(req.data.decode('utf-8')))
+            return FakeResponse(payload)
+
+        openai_compat.urllib.request.urlopen = fake_urlopen
+        self.addCleanup(lambda: setattr(openai_compat.urllib.request, 'urlopen', original))
+        model = OpenAIModel('k', 'http://example.test/v1', 'test-model')
+        messages = [{'role': 'user', 'content': '摘要输入'}]
+        model.decide(messages, [])
+        tools = [{'type': 'function', 'function': {'name': 'list_dir'}}]
+        model.decide(messages, tools)
+
+        self.assertNotIn('tools', captured[0])
+        self.assertNotIn('tool_choice', captured[0])
+        self.assertEqual(captured[1]['tools'], tools)
+        self.assertEqual(captured[1]['tool_choice'], 'auto')
+
 
 if __name__ == '__main__':
     unittest.main()

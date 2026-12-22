@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -14,8 +15,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agentlab import config
-from agentlab.artifacts import ArtifactStore, RESULT_ID_PATTERN
-from agentlab.loop import compact_messages, run
+from agentlab.artifacts import ArtifactStore, RESULT_ID_PATTERN, SUMMARY_ID_PATTERN
+from agentlab.loop import SummaryCallTimeout, _call_with_timeout, compact_messages, run
 
 
 class ScriptedModel:
@@ -26,6 +27,61 @@ class ScriptedModel:
         if self.decisions:
             return self.decisions.pop(0)
         return {'type': 'final', 'answer': 'done'}
+
+
+class RecordingModel:
+    def __init__(self, decisions=None):
+        self.decisions = list(decisions or [])
+        self.seen = []
+
+    def decide(self, messages, tools):
+        self.seen.append(messages)
+        if self.decisions:
+            return self.decisions.pop(0)
+        return {'type': 'final', 'answer': 'done'}
+
+
+class FixedTokenCounter:
+    name = 'fixed-v1'
+
+    def count_text(self, text: str) -> int:
+        return 10 if text else 0
+
+
+class BombSummaryModel:
+    def __init__(self):
+        self.calls = 0
+
+    def decide(self, messages, tools):
+        self.calls += 1
+        raise AssertionError('摘要模型不应被调用')
+
+
+class SummaryStub:
+    def __init__(self, content=None, decision=None, exc=None):
+        self.content = content
+        self.decision = decision
+        self.exc = exc
+        self.calls = 0
+        self.seen = []
+
+    def decide(self, messages, tools):
+        self.calls += 1
+        self.seen.append((messages, tools))
+        if self.exc is not None:
+            raise self.exc
+        if self.decision is not None:
+            return self.decision
+        return {
+            'type': 'final',
+            'content': json.dumps(self.content, ensure_ascii=False),
+            'usage': {'prompt_tokens': 21, 'completion_tokens': 9, 'total_tokens': 30},
+        }
+
+
+class FailingSummaryStore(ArtifactStore):
+    def save_summary(self, *args, **kwargs):
+        raise RuntimeError('summary disk full')
 
 
 def tool(name, arguments, call_id='c1'):
@@ -63,6 +119,11 @@ class LoopTests(unittest.TestCase):
             'KEEP_RECENT_TOOL_RESULTS',
             'OLD_TOOL_RESULT_MAX_CHARS',
             'TOOL_RESULT_BUDGET_CHARS',
+            'MODEL_CONTEXT_TOKENS',
+            'CONTEXT_TRIGGER_RATIO',
+            'RESERVED_OUTPUT_TOKENS',
+            'L2B_KEEP_RECENT_TURNS',
+            'SUMMARY_TIMEOUT_SECONDS',
         )
         self.old_env = {key: os.environ.get(key) for key in self.env_keys}
         os.environ['WORKSPACE_DIR'] = self.tmp.name
@@ -70,6 +131,14 @@ class LoopTests(unittest.TestCase):
         os.environ['KEEP_RECENT_TOOL_RESULTS'] = '3'
         os.environ['OLD_TOOL_RESULT_MAX_CHARS'] = '360'
         os.environ['TOOL_RESULT_BUDGET_CHARS'] = '12000'
+        for key in (
+            'MODEL_CONTEXT_TOKENS',
+            'CONTEXT_TRIGGER_RATIO',
+            'RESERVED_OUTPUT_TOKENS',
+            'L2B_KEEP_RECENT_TURNS',
+            'SUMMARY_TIMEOUT_SECONDS',
+        ):
+            os.environ.pop(key, None)
         Path(self.tmp.name, 'hello.txt').write_text('你好 agent', encoding='utf-8')
 
     def tearDown(self):
@@ -80,6 +149,74 @@ class LoopTests(unittest.TestCase):
                 os.environ[key] = old
         self.artifact_tmp.cleanup()
         self.tmp.cleanup()
+
+    def _set_low_token_budget(self):
+        os.environ['MODEL_CONTEXT_TOKENS'] = '1024'
+        os.environ['CONTEXT_TRIGGER_RATIO'] = '0.2'
+        os.environ['RESERVED_OUTPUT_TOKENS'] = '128'
+        os.environ['L2B_KEEP_RECENT_TURNS'] = '2'
+        os.environ['KEEP_RECENT_TOOL_RESULTS'] = '1'
+        os.environ['TOOL_RESULT_BUDGET_CHARS'] = '12000'
+
+    def _old_history(self, store, *, save_artifact=True, legacy=False, mismatch=False):
+        result_id = store.new_result_id()
+        result = {
+            'path': 'old.txt',
+            'content': 'raw_secret_unique_blob',
+            'result_id': result_id,
+        }
+        if legacy:
+            result.pop('result_id')
+        tool_content = json.dumps(result, ensure_ascii=False)
+        if save_artifact and not legacy:
+            stored_content = tool_content + (' ' if mismatch else '')
+            store.save_result(
+                result_id,
+                tool='read_file',
+                step=1,
+                call_id='old_call',
+                status='ok',
+                args={'path': 'old.txt', 'reason': '旧读取'},
+                content=stored_content,
+            )
+        assistant_tool = {
+            'role': 'assistant',
+            'content': None,
+            'tool_calls': [{
+                'id': 'old_call',
+                'type': 'function',
+                'function': {
+                    'name': 'read_file',
+                    'arguments': json.dumps({'path': 'old.txt', 'reason': '旧读取'}, ensure_ascii=False),
+                },
+            }],
+        }
+        history = [
+            {
+                'role': 'user',
+                'content': '旧第1轮：读取 old.txt，关键数字 4821，错误码 NOT_FOUND，标记 NEEDLE_7Q9-ORBIT-4821',
+            },
+            assistant_tool,
+            {'role': 'tool', 'tool_call_id': 'old_call', 'content': tool_content},
+            {'role': 'assistant', 'content': '旧第1轮结论：已确认 old.txt 含 NEEDLE_7Q9-ORBIT-4821'},
+            {'role': 'user', 'content': '旧第2轮：补充说明 ' + ('旧内容' * 120)},
+            {'role': 'assistant', 'content': '旧第2轮回答 ' + ('回答内容' * 120)},
+            {'role': 'user', 'content': '最近旧第3轮问题'},
+            {'role': 'assistant', 'content': '最近旧第3轮回答'},
+        ]
+        return history, result_id, tool_content
+
+    def _summary_content(self):
+        return {
+            'goal': '读取 old.txt 并保留 NEEDLE_7Q9-ORBIT-4821 与关键数字 4821',
+            'constraints': ['只读检查'],
+            'confirmed_facts': ['old.txt 存在且已确认关键标记'],
+            'files': ['old.txt — 旧读取目标'],
+            'decisions': [],
+            'todos': [],
+            'open_questions': [],
+            'recent_errors': ['NOT_FOUND'],
+        }
 
     def test_multistep_list_and_read_then_final(self):
         model = ScriptedModel([
@@ -672,6 +809,281 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(trace_tools), 4)
         self.assertEqual(trace_tools[0]['result'], tool_events[0]['result'])
         self.assertRegex(trace_tools[0]['result_id'], RESULT_ID_PATTERN)
+
+    def test_l2b_below_threshold_does_not_call_summary_model(self):
+        history = [
+            {'role': 'user', 'content': '旧第1轮问题'},
+            {'role': 'assistant', 'content': '旧第1轮回答'},
+            {'role': 'user', 'content': '旧第2轮问题'},
+            {'role': 'assistant', 'content': '旧第2轮回答'},
+            {'role': 'user', 'content': '最近旧第3轮问题'},
+            {'role': 'assistant', 'content': '最近旧第3轮回答'},
+        ]
+        main_model = RecordingModel([{'type': 'final', 'answer': '不需要摘要'}])
+        summary_model = BombSummaryModel()
+        state = run(
+            '当前问题',
+            main_model,
+            history=history,
+            token_counter=FixedTokenCounter(),
+            summary_model=summary_model,
+        )
+        self.assertEqual(state.status, 'done')
+        self.assertEqual(summary_model.calls, 0)
+        self.assertEqual(state.summaries, [])
+        event = events_of(state, 'model')[0]
+        self.assertFalse(event['context_budget']['triggered'])
+        self.assertEqual(event['context_budget']['trigger_reason'], 'below_threshold')
+        self.assertEqual(event['l2b']['status'], 'not_needed')
+        self.assertFalse(event['l2b']['attempted'])
+        self.assertFalse(event['l2b']['triggered'])
+        self.assertEqual(event['input_preview'][1]['role'], 'user')
+        self.assertFalse(any(row.get('summary_injected') for row in event['input_preview']))
+        ctx = state.events[0]['context']
+        self.assertEqual(ctx['context_policy']['model_context_tokens'], 64000)
+        self.assertEqual(ctx['context_policy']['l2b_keep_recent_turns'], 4)
+        self.assertEqual(ctx['context_policy']['token_counter'], 'fixed-v1')
+
+    def test_l2b_generates_summary_only_model_copy_and_reuses_cache(self):
+        self._set_low_token_budget()
+        store = ArtifactStore(Path(self.artifact_tmp.name, 'l2b-cache.db'))
+        history, result_id, tool_content = self._old_history(store)
+        main_model = RecordingModel([
+            tool('list_dir', {'path': '.'}, 'c_new'),
+            {'type': 'final', 'answer': '摘要后完成'},
+        ])
+        summary_model = SummaryStub(content=self._summary_content())
+        state = run(
+            '当前问题：继续基于旧轮次作答',
+            main_model,
+            max_steps=4,
+            history=history,
+            artifact_store=store,
+            token_counter=FixedTokenCounter(),
+            summary_model=summary_model,
+        )
+        self.assertEqual(state.status, 'done')
+        self.assertEqual(state.steps, 2)
+        self.assertEqual(summary_model.calls, 1)
+        model_events = events_of(state, 'model')
+        self.assertEqual(len(model_events), 2)
+        generated = model_events[0]['l2b']
+        self.assertEqual(generated['status'], 'generated')
+        self.assertTrue(generated['attempted'])
+        self.assertTrue(generated['triggered'])
+        self.assertFalse(generated['degraded'])
+        self.assertEqual(generated['covered_start'], 1)
+        self.assertEqual(generated['covered_end'], 7)
+        self.assertEqual(generated['kept_recent_turns'], 2)
+        self.assertEqual(generated['kept_recent_tool_results'], 1)
+        self.assertEqual(generated['result_ids'], [result_id])
+        self.assertRegex(generated['summary_id'], SUMMARY_ID_PATTERN)
+        self.assertEqual(generated['summary_call']['usage']['total_tokens'], 30)
+        self.assertGreater(generated['summary_call']['input_tokens_estimate'], 0)
+        self.assertEqual(generated['preservation']['rate'], 1.0)
+        self.assertEqual(generated['preservation']['missing'], [])
+        budget = model_events[0]['context_budget']
+        self.assertTrue(budget['triggered'])
+        self.assertGreater(budget['total_tokens_before'], budget['total_tokens_after'])
+        self.assertGreater(budget['saved_tokens'], 0)
+        self.assertTrue(budget['still_over_threshold'])
+        preview = model_events[0]['input_preview']
+        injected = [row for row in preview if row.get('summary_injected')]
+        self.assertEqual(len(injected), 1)
+        self.assertEqual(injected[0]['summary_id'], generated['summary_id'])
+        self.assertEqual(injected[0]['preview_type'], 'l2b_summary')
+        self.assertEqual(injected[0]['summary_range'], {'start': 1, 'end': 7})
+
+        reused = model_events[1]['l2b']
+        self.assertEqual(reused['status'], 'reused')
+        self.assertEqual(reused['summary_id'], generated['summary_id'])
+        self.assertEqual(reused['summary_call']['status'], 'reused_cache')
+        self.assertIsNone(reused['summary_call']['usage'])
+        self.assertEqual(summary_model.calls, 1)
+
+        first_input = json.dumps(main_model.seen[0], ensure_ascii=False)
+        second_input = json.dumps(main_model.seen[1], ensure_ascii=False)
+        self.assertIn('[L2b 会话摘要]', first_input)
+        self.assertIn(generated['summary_id'], first_input)
+        self.assertIn(result_id, first_input)
+        self.assertNotIn('raw_secret_unique_blob', first_input)
+        self.assertNotIn('old_call', first_input)
+        self.assertIn('最近旧第3轮问题', first_input)
+        self.assertIn('当前问题：继续基于旧轮次作答', first_input)
+        self.assertIn('[L2b 会话摘要]', second_input)
+        self.assertEqual(summary_model.calls, 1)
+
+        summary_prompt_payload = json.dumps(summary_model.seen[0][0], ensure_ascii=False)
+        self.assertIn('old_call', summary_prompt_payload)
+        self.assertIn('old.txt', summary_prompt_payload)
+        self.assertNotIn('最近旧第3轮问题', summary_prompt_payload)
+        self.assertEqual(summary_model.seen[0][1], [])
+
+        self.assertEqual(state.messages[1:1 + len(history)], history)
+        self.assertNotIn('[L2b 会话摘要]', json.dumps(state.messages, ensure_ascii=False))
+        self.assertEqual(state.messages[3]['content'], tool_content)
+        self.assertEqual(store.get_result_text(result_id), tool_content)
+
+        self.assertEqual(len(state.summaries), 1)
+        self.assertEqual(state.summaries[0]['summary_id'], generated['summary_id'])
+        self.assertEqual(state.summaries[0]['preservation_rate'], 1.0)
+        loaded = store.get_summary(generated['summary_id'])
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded['result_ids'], [result_id])
+        self.assertEqual(loaded['original_messages'], history[:6])
+        self.assertEqual(loaded['message_start'], 1)
+        self.assertEqual(loaded['message_end'], 7)
+
+        recent_tool_rows = [
+            row for row in model_events[1]['input_preview']
+            if row.get('role') == 'tool'
+        ]
+        self.assertTrue(recent_tool_rows)
+        self.assertFalse(recent_tool_rows[-1]['compacted'])
+
+    def test_l2b_missing_or_legacy_artifact_degrades_before_summary_call(self):
+        self._set_low_token_budget()
+        scenarios = [
+            ('missing', False, False, 'artifact_unavailable:'),
+            ('mismatch', True, False, 'artifact_mismatch:'),
+            ('legacy', False, True, 'missing_result_id'),
+        ]
+        for name, save_artifact, legacy, expected in scenarios:
+            with self.subTest(name=name):
+                store = ArtifactStore(Path(self.artifact_tmp.name, 'l2b-' + name + '.db'))
+                history, _, _ = self._old_history(
+                    store,
+                    save_artifact=save_artifact,
+                    legacy=legacy,
+                    mismatch=(name == 'mismatch'),
+                )
+                main_model = RecordingModel([{'type': 'final', 'answer': '降级完成'}])
+                summary_model = BombSummaryModel()
+                state = run(
+                    '当前问题',
+                    main_model,
+                    history=history,
+                    artifact_store=store,
+                    token_counter=FixedTokenCounter(),
+                    summary_model=summary_model,
+                )
+                self.assertEqual(state.status, 'done')
+                self.assertEqual(summary_model.calls, 0)
+                self.assertEqual(len(main_model.seen), 1)
+                event = events_of(state, 'model')[0]
+                self.assertEqual(event['l2b']['status'], 'degraded')
+                self.assertTrue(event['l2b']['degraded'])
+                self.assertFalse(event['l2b']['attempted'])
+                self.assertFalse(event['l2b']['triggered'])
+                self.assertTrue(event['l2b']['degrade_reason'].startswith(expected))
+                self.assertEqual(event['context_budget']['saved_tokens'], 0)
+                self.assertEqual(state.summaries, [])
+                self.assertFalse(any(row.get('summary_injected') for row in event['input_preview']))
+
+    def test_l2b_invalid_summary_degrades_to_l2a_and_caches_failure(self):
+        self._set_low_token_budget()
+        store = ArtifactStore(Path(self.artifact_tmp.name, 'l2b-invalid.db'))
+        history, _, _ = self._old_history(store)
+        main_model = RecordingModel([
+            tool('list_dir', {'path': '.'}, 'c1'),
+            {'type': 'final', 'answer': 'L2a 降级后继续完成'},
+        ])
+        summary_model = SummaryStub(decision={'type': 'final', 'content': '不是 JSON'})
+        state = run(
+            '当前问题',
+            main_model,
+            max_steps=4,
+            history=history,
+            artifact_store=store,
+            token_counter=FixedTokenCounter(),
+            summary_model=summary_model,
+        )
+        self.assertEqual(state.status, 'done')
+        self.assertEqual(state.steps, 2)
+        self.assertEqual(summary_model.calls, 1)
+        self.assertEqual(state.summaries, [])
+        events = events_of(state, 'model')
+        self.assertEqual(len(events), 2)
+        for event in events:
+            self.assertEqual(event['l2b']['status'], 'degraded')
+            self.assertTrue(event['l2b']['degraded'])
+            self.assertFalse(event['l2b']['triggered'])
+            self.assertEqual(event['l2b']['degrade_reason'], 'invalid_summary_output')
+            self.assertEqual(event['l2b']['summary_call']['status'], 'error')
+            self.assertEqual(event['context_budget']['saved_tokens'], 0)
+            self.assertFalse(any(row.get('summary_injected') for row in event['input_preview']))
+        self.assertEqual(events[0]['l2b']['summary_call']['error_type'], 'invalid_summary_output')
+        self.assertEqual(summary_model.calls, 1)
+
+    def test_l2b_timeout_and_persist_failure_degrade_without_interrupting(self):
+        self._set_low_token_budget()
+        store = ArtifactStore(Path(self.artifact_tmp.name, 'l2b-timeout.db'))
+        history, _, _ = self._old_history(store)
+        timeout_summary = SummaryStub(exc=SummaryCallTimeout('摘要超时'))
+        state = run(
+            '当前问题',
+            RecordingModel([{'type': 'final', 'answer': '超时也完成'}]),
+            history=history,
+            artifact_store=store,
+            token_counter=FixedTokenCounter(),
+            summary_model=timeout_summary,
+        )
+        self.assertEqual(state.status, 'done')
+        self.assertEqual(state.answer, '超时也完成')
+        event = events_of(state, 'model')[0]
+        self.assertEqual(event['l2b']['status'], 'degraded')
+        self.assertEqual(event['l2b']['degrade_reason'], 'summary_timeout')
+        self.assertEqual(event['l2b']['summary_call']['error_type'], 'summary_timeout')
+
+        fail_store = FailingSummaryStore(Path(self.artifact_tmp.name, 'l2b-persist.db'))
+        fail_history, _, _ = self._old_history(fail_store)
+        persist_summary = SummaryStub(content=self._summary_content())
+        state2 = run(
+            '当前问题',
+            RecordingModel([{'type': 'final', 'answer': '落盘失败也完成'}]),
+            history=fail_history,
+            artifact_store=fail_store,
+            token_counter=FixedTokenCounter(),
+            summary_model=persist_summary,
+        )
+        self.assertEqual(state2.status, 'done')
+        self.assertEqual(state2.answer, '落盘失败也完成')
+        self.assertEqual(persist_summary.calls, 1)
+        event2 = events_of(state2, 'model')[0]
+        self.assertEqual(event2['l2b']['status'], 'degraded')
+        self.assertEqual(event2['l2b']['degrade_reason'], 'summary_persist_failed')
+        self.assertIsNone(event2['l2b']['summary_id'])
+        self.assertEqual(state2.summaries, [])
+
+        class SlowModel:
+            def decide(self, messages, tools):
+                time.sleep(0.3)
+                return {'type': 'final', 'content': '{}'}
+
+        started = time.perf_counter()
+        with self.assertRaises(SummaryCallTimeout):
+            _call_with_timeout(SlowModel(), [{'role': 'user', 'content': 'x'}], [], 0.05)
+        self.assertLess(time.perf_counter() - started, 0.25)
+
+    def test_l2b_unavailable_when_token_pressure_is_only_in_recent_turns(self):
+        self._set_low_token_budget()
+        main_model = RecordingModel([{'type': 'final', 'answer': '仅最近轮次完成'}])
+        summary_model = BombSummaryModel()
+        state = run(
+            '当前任务本身很长',
+            main_model,
+            token_counter=FixedTokenCounter(),
+            summary_model=summary_model,
+        )
+        self.assertEqual(state.status, 'done')
+        self.assertEqual(summary_model.calls, 0)
+        event = events_of(state, 'model')[0]
+        self.assertTrue(event['context_budget']['triggered'])
+        self.assertEqual(event['l2b']['status'], 'unavailable')
+        self.assertEqual(event['l2b']['trigger_reason'], 'only_recent_turns')
+        self.assertFalse(event['l2b']['attempted'])
+        self.assertFalse(event['l2b']['degraded'])
+        self.assertEqual(state.summaries, [])
 
     def test_missing_key_raises_config_error(self):
         old = dict(os.environ)

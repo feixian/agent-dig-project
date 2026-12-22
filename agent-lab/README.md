@@ -1,7 +1,7 @@
-# agent-lab · 002 上下文治理与工具结果回读
+# agent-lab · 003 会话摘要与 token 预算
 
 用**真实大模型**驱动的多步 Agent：模型自己分析任务、决定调用哪个工具、执行、回填结果并给出回答。
-仅用 Python 标准库实现，提供 CLI 与网页对话界面；工具结果完整落盘到 SQLite，可按 `result_id` 分页回读，旧结果在预算触发时转为类型化预览，并在网页端透明展示全过程。
+仅用 Python 标准库实现，提供 CLI 与网页对话界面；工具结果完整落盘到 SQLite，可按 `result_id` 分页回读，旧结果在预算触发时转为类型化预览；会话接近 token 阈值时对旧轮次生成 L2b 结构化摘要并保留原文指针，全过程在网页端透明展示。
 
 ## 目录
 
@@ -10,12 +10,14 @@ agent-lab/
 ├─ app.py                 # CLI 入口（单次任务 / 交互模式）
 ├─ webapp.py              # 网页服务入口（页面 + /api/config + /api/chat）
 ├─ agentlab/
-│  ├─ config.py           # 环境变量配置（步数预算 + 上下文治理 4 项）
+│  ├─ config.py           # 环境变量配置（步数 + L2a 字符策略 + L2b token/摘要配置）
 │  ├─ prompts.py          # 系统提示词（含 read_tool_result 回读规则）
-│  ├─ state.py            # AgentState（含 progress）
+│  ├─ state.py            # AgentState（含 progress / summaries 元数据）
 │  ├─ messages.py         # system / user / assistant / tool 消息构造
-│  ├─ loop.py             # 主循环：context → compact → model → tool/落盘 → final/stopped
-│  ├─ artifacts.py        # SQLite ArtifactStore + result_id + 分页回读
+│  ├─ context_budget.py   # 可注入 TokenCounter + 零依赖启发式估算 + 整请求预算/阈值
+│  ├─ summaries.py        # L2b 版本化摘要 prompt / 字段校验 / identifier 保留 / 摘要块渲染
+│  ├─ loop.py             # 主循环：context → L2a → token 预算 → L2b 摘要/降级 → model → tool/落盘 → final/stopped
+│  ├─ artifacts.py        # SQLite ArtifactStore + result_id + 分页回读 + summaries 表/原文快照
 │  ├─ trace.py            # 每步一条 JSONL trace
 │  ├─ llm/
 │  │  ├─ base.py          # Model 协议
@@ -24,12 +26,14 @@ agent-lab/
 │  │  ├─ registry.py      # 5 个工具声明（reason 必填）+ TOOL_SCHEMAS + TOOL_FUNCS
 │  │  ├─ validate.py      # 执行前 schema 校验（白名单=TOOL_SCHEMAS）
 │  │  └─ builtin.py       # read_file / write_file / list_dir / bash（输出上限）
-│  └─ web/index.html      # 对话界面：过程追踪 + 策略/压缩/类型化预览 + result_id
+│  └─ web/index.html      # 对话界面：过程追踪 + 策略/压缩/类型化预览 + token 预算/L2b 摘要/回读
 ├─ tests/
 │  ├─ test_artifacts.py   # SQLite 存储 / 分页 / 参数边界 / 并发
-│  ├─ test_loop.py        # 循环 / 校验 / 预算压缩 / 钉住 / 回读 / trace
-│  ├─ test_openai_compat.py # 模型响应解析
-│  └─ test_webapp.py      # 网页接口 / 过程事件 / 预算 / 继续执行
+│  ├─ test_context_budget.py # token 估算 / 预算拆分 / 阈值 / 配置钳制
+│  ├─ test_summaries.py   # 摘要解析 / 字段校验 / identifier 保留 / 渲染
+│  ├─ test_loop.py        # 循环 / 校验 / L2a / L2b 触发 / 回读 / 降级 / trace
+│  ├─ test_openai_compat.py # 模型响应解析 / 空 tools 请求体
+│  └─ test_webapp.py      # 网页接口 / 过程事件 / L2b 返回 / 继续执行
 ├─ artifacts/             # 运行产物：artifacts.db（自动生成，可 env 改目录）
 └─ traces/                # 运行 trace（自动生成）
 ```
@@ -46,6 +50,11 @@ agent-lab/
 | `KEEP_RECENT_TOOL_RESULTS` | 最近多少条工具结果保留完整（0–20） | `3` |
 | `OLD_TOOL_RESULT_MAX_CHARS` | 类型化预览字符预算（120–2000） | `360` |
 | `TOOL_RESULT_BUDGET_CHARS` | 触发压缩的工具结果总字符阈值（1000–200000） | `12000` |
+| `MODEL_CONTEXT_TOKENS` | 模型上下文窗口估算上限（1000–2000000） | `64000` |
+| `CONTEXT_TRIGGER_RATIO` | 触发 L2b 的预算比例（0.1–0.99） | `0.75` |
+| `RESERVED_OUTPUT_TOKENS` | 预留输出 token（0–32000） | `4096` |
+| `L2B_KEEP_RECENT_TURNS` | 保留最近多少轮对话不摘要（1–20） | `4` |
+| `SUMMARY_TIMEOUT_SECONDS` | 单次摘要模型调用超时秒数（1–300） | `30` |
 | `ARTIFACT_DIR` | artifact SQLite 目录（库文件 `artifacts.db`） | `agent-lab/artifacts` |
 
 换任意 OpenAI 兼容端点只需改模型相关环境变量，代码不用动。
@@ -54,7 +63,7 @@ agent-lab/
 
 - `agent-lab/artifacts/artifacts.db`：完整工具结果存档，`result_id` 回读依赖；属于本地运行数据，**不进入 Git**。不要直接删除，否则旧 trace 引用的 `result_id` 将无法回读；长期保留策略应是归档/压缩，而不是自动清理。
 - `agent-lab/traces/*.jsonl`：每次运行的结构化审计证据，可能包含 prompt 与工具输出，**不进入 Git**；需要长期留存时归档/压缩。
-- 两者当前都不会自动过期；artifact 存储目录可用 `ARTIFACT_DIR` 修改。仓库内仅保留脱敏证据摘要：`specs/002-context-governance/evidence/e2e-summary.json`。
+- 两者当前都不会自动过期；artifact 存储目录可用 `ARTIFACT_DIR` 修改。仓库内仅保留脱敏证据摘要：`specs/002-context-governance/evidence/e2e-summary.json`、`specs/003-context-session-summary/evidence/e2e-summary.json`。
 
 ## 运行
 
@@ -74,6 +83,7 @@ python agent-lab/webapp.py
 - **步数预算**：右上角可设置 1–100（默认 20），每次任务单独生效。
 - **过程追踪**：每条回复上方默认展开，包含
   - **策略横幅**：工具输出上限、上下文预算触发条件（工具结果总字符 > 12000）、保留最近 3 条完整、旧结果 ≤360 字符类型感知预览、钉住最近错误/最近 write_file、原文落盘可回读且不修改历史；
+  - **Token 预算与会话摘要（L2b）**：估算器（`heuristic-v1`）、上下文窗口/触发线/输出预留、system/tools/消息拆分、触发与否及原因；L2b 状态（不可用/已生成/复用缓存/降级）、`summary_id`、模板版本、覆盖消息区间、与 L2a 预览的区分、被注入的摘要行标记 `summary_injected`、摘要调用耗时/usage、identifier 保留率与降级原因；
   - **① 输入组装**（可展开）：system prompt、历史消息列表（role / 字符数 / 摘要预览）、本次任务、工具集声明（5 个）、步数预算、上下文策略与回读方式；
   - **每步模型的判断与决策**（默认直接可见）：① 模型判断与下一步说明（模型显式返回的文字）；② 最终决策（准备执行哪些工具调用 / 停止调用工具直接回答）；每个工具调用的必填 `reason`（调用理由）与参数；接口返回的 reasoning_content（有则显示，无则明确标注「接口本次未返回」）；③ 上下文压缩与回读指针（是否触发及原因、工具结果总字符/预算、压缩条数、保留条数、压缩前后字符数、钉住的 result_id、被压缩结果的类型化预览）；本次实际发送消息预览与压缩标记；token 用量与决策耗时；
   - **工具执行卡片**：摘要显示调用理由、`result_id` 与是否已落盘；展开可见理由、参数、artifact 位置与按输出策略筛选后的结果、耗时、状态。
@@ -104,7 +114,9 @@ python agent-lab/app.py
 - 类型感知预览：`read_file` 保留路径/行范围/总行数/截断/前几行；`list_dir` 保留路径/总数/条目预览；`bash` 保留 returncode/stdout 头尾/stderr；`write_file` 保留 path/bytes；错误保留 error/message/retryable
 - 原文保护：只修改发给模型的副本；`state.messages` 与 trace 中工具结果始终完整；每次模型调用都从原文重算，不二次压缩
 - 停止条件：模型给出 final，或达到步数预算后输出进度并等待继续
-- 过程事件：`context`（含 `output_policy / context_policy`）/ `model`（含 content / reasoning / tool_calls[].reason / context_compaction / input_preview）/ `tool`（含 reason / result_id / artifact_persisted）/ `final` / `stopped`；每步写一条 JSONL
+- 过程事件：`context`（含 `output_policy / context_policy`）/ `model`（含 content / reasoning / tool_calls[].reason / context_compaction / context_budget / l2b / input_preview）/ `tool`（含 reason / result_id / artifact_persisted）/ `final` / `stopped`；每步写一条 JSONL
+- Token 预算与 L2b：`context_budget` 估算全请求（system + tools schema + 消息 + 预留输出）；严格超过阈值才触发摘要，仅摘要旧轮次、保留最近 N 轮与当前任务；摘要只替换发给模型的副本，原文、trace 与 `result_id` 回读链路不变
+- L2b 摘要与恢复：版本化 8 字段 JSON 摘要 + 确定性 references（消息区间 / `result_id` / 路径 / 错误码 / 关键数字与标记）；identifier 100% 校验；`summaries` 表保存摘要、旧段原文快照、token 估算与模型名；同覆盖区间缓存复用；失败/超时/非法格式/摘要不更短自动降级 L2a
 - 网页服务：`GET /`、`GET /api/config`、`POST /api/chat`（接受 `message, history, max_steps?`）、`GET /api/health`
 
 ## 测试
@@ -124,11 +136,10 @@ set "PYTHONDONTWRITEBYTECODE=1"
 "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" -B -m unittest discover -s agent-lab/tests -v
 ```
 
-离线测试用脚本化 stub Model，不联网、不消耗额度；覆盖 artifact 存储/分页/并发、预算触发、钉住、类型化预览、回读、原文不变、事件字段与网页接口。2026-12-21 验证结果：`scripts\test.cmd` 实测 **Ran 38 tests in 7.795s — OK**；全部 Python 编译检查通过；真实 `deepseek-flash` 5 文件长任务 7 步完成，模型调用 `read_tool_result` 回读被压缩结果并正确回答第 55 行标记，浏览器控制台 0 错误。完整 trace/数据库仅本地保存，脱敏摘要见 `specs/002-context-governance/evidence/e2e-summary.json`。
+离线测试用脚本化 stub Model，不联网、不消耗额度；覆盖 artifact 存储/分页/并发、L2a 字符预算、token 预算/阈值/钳制、L2b 摘要解析/保留率/缓存/降级/原文不变、事件字段与网页接口。2026-12-22 验证结果：`scripts\test.cmd` 实测 **Ran 55 tests in 8.457s — OK**；全部 Python 编译与内联 JS 语法检查通过；真实 `deepseek-flash` 4 轮 E2E 触发 L2b（`sum_e4ff05ec7b06`，identifier 保留率 100%，预算 10185 → 9165，`saved_tokens=1020`），模型凭摘要回忆关键信息并按 `read_tool_result` 回读原文确认第 55/56 行，缓存复用生效；浏览器页面实测 3 轮、控制台 0 错误。完整 trace/数据库仅本地保存，脱敏摘要见 `specs/002-context-governance/evidence/e2e-summary.json` 与 `specs/003-context-session-summary/evidence/e2e-summary.json`。
 
 ## 本阶段故意不做
 
-- LLM 逐条摘要、L2b 会话级摘要、精确 token 预算（留到 003）
 - 向量数据库 / embedding / RAG / 跨会话长期记忆（L3）
 - Artifact 自动过期清理（当前只落盘；清理策略后续再加）
 - 审批 / 人工确认（`write_file` 与 `bash` 目前仅靠工作区限制、超时、输出上限兜底；按用户确认延后到 004，并已登记在 `specs/STATUS.md` 宪章条款台账；豁免边界：仅本机单用户实验用途，禁止生产/远程/无人值守）
@@ -136,4 +147,4 @@ set "PYTHONDONTWRITEBYTECODE=1"
 - SSE 流式推送（当前请求完成后一次性返回过程事件）
 - 幂等 / 重试（延后到 004，已登记）、评测平台、multi-agent
 
-后续路线与阶段任务草案见 `docs/context-management.md`；002 正式规格与证据见 `specs/002-context-governance/`。
+后续路线与阶段任务草案见 `docs/context-management.md`；003 正式规格与证据见 `specs/003-context-session-summary/`（002 归档于 `specs/002-context-governance/`）。

@@ -1,6 +1,6 @@
 # 003 · 阶段阐述：为什么做 L2b（会话摘要与 token 预算）
 
-状态：spec_draft 附件（与 spec 同步维护，随 spec 评审更新）
+状态：done 附件（与 spec/plan/tasks 同步维护）
 最后更新：2026-12-22
 关联：`specs/003-context-session-summary/spec.md`（要什么/怎么验收）、`docs/context-management.md` 第 7 节候选 003
 定位：本文记录本阶段的 **Why**——解决的问题、设计思考点、取舍与边界；接口与验收以 spec 为准，实施步骤以 plan/tasks 为准。
@@ -99,9 +99,11 @@
 
 - **Why（为什么做/为什么这样做）**：本文 `rationale.md`
 - **What（要什么、怎么验收）**：`spec.md`
-- **How（模块/接口/文件/任务）**：待 spec approved 后编写 `plan.md` / `tasks.md`
+- **How（模块/接口/文件/任务）**：`plan.md`（模块/接口/流程/风险）与 `tasks.md`（T1–T9 与验收证据）
 - **设计输入（非正式）**：`docs/context-management.md` 第 7 节候选 003；候选编号与状态以 `specs/STATUS.md` 为准
 
 ## 7. 变更记录
 
+- 2026-12-22 实现与验收结论：按本文设计完成 L2b——启发式 token 预算覆盖 system/tools/消息/预留输出；超阈值仅摘要旧轮次，结构化摘要 + 确定性 references（`result_id`/消息区间/identifier）落 SQLite `summaries` 表；摘要只替换模型输入副本，失败/超时/非法输出/摘要不更短均降级 L2a；同覆盖区间缓存复用。真实模型 E2E 显示摘要能把 10185 估算 token 压到 9165（`saved_tokens=1020`）且 identifier 13/13 保留；模型凭摘要答出值与指针，但行号归属仍需 `read_tool_result` 回读确认，正好验证了“摘要是有损索引、原文是事实来源”的边界。
+- 2026-12-22 已确认 Q1–Q6 并补充 `plan.md` / `tasks.md` 链接；进入实现。
 - 2026-12-22 初稿：把 003 讨论中关于“解决什么问题、设计思考点、取舍与边界”的阶段性阐述落为 canonical 文档，避免只留在对话记录里。

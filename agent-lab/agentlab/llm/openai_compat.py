@@ -49,9 +49,10 @@ class OpenAIModel:
         payload = {
             'model': self.model,
             'messages': messages,
-            'tools': tools,
-            'tool_choice': 'auto',
         }
+        if tools:
+            payload['tools'] = tools
+            payload['tool_choice'] = 'auto'
         request = urllib.request.Request(
             self.base_url + '/chat/completions',
             data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),

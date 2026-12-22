@@ -49,6 +49,11 @@ class WebAppTests(unittest.TestCase):
             'KEEP_RECENT_TOOL_RESULTS',
             'OLD_TOOL_RESULT_MAX_CHARS',
             'TOOL_RESULT_BUDGET_CHARS',
+            'MODEL_CONTEXT_TOKENS',
+            'CONTEXT_TRIGGER_RATIO',
+            'RESERVED_OUTPUT_TOKENS',
+            'L2B_KEEP_RECENT_TURNS',
+            'SUMMARY_TIMEOUT_SECONDS',
         )
         self.old_env = {key: os.environ.get(key) for key in self.env_keys}
         os.environ['WORKSPACE_DIR'] = self.tmp.name
@@ -58,6 +63,14 @@ class WebAppTests(unittest.TestCase):
         os.environ['KEEP_RECENT_TOOL_RESULTS'] = '3'
         os.environ['OLD_TOOL_RESULT_MAX_CHARS'] = '360'
         os.environ['TOOL_RESULT_BUDGET_CHARS'] = '12000'
+        for key in (
+            'MODEL_CONTEXT_TOKENS',
+            'CONTEXT_TRIGGER_RATIO',
+            'RESERVED_OUTPUT_TOKENS',
+            'L2B_KEEP_RECENT_TURNS',
+            'SUMMARY_TIMEOUT_SECONDS',
+        ):
+            os.environ.pop(key, None)
         Path(self.tmp.name, 'hello.txt').write_text('你好 web', encoding='utf-8')
 
         self.plans = []
@@ -104,6 +117,9 @@ class WebAppTests(unittest.TestCase):
         self.assertIn('步数预算', body)
         self.assertIn('result_id', body)
         self.assertIn('类型化预览', body)
+        self.assertIn('Token 预算', body)
+        self.assertIn('L2b', body)
+        self.assertIn('summary_id', body)
 
     def test_config_endpoint(self):
         status, content_type, body = self._request('/api/config')
@@ -187,6 +203,81 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(compacted_item.get('preview_type'), 'typed')
         self.assertIsInstance(compacted_item.get('compacted_preview'), dict)
         self.assertEqual(model_events[-1]['content'], '目录已确认，直接回答。')
+
+    def test_chat_returns_l2b_summary_events_and_preserves_history(self):
+        os.environ['MODEL_CONTEXT_TOKENS'] = '1024'
+        os.environ['CONTEXT_TRIGGER_RATIO'] = '0.1'
+        os.environ['RESERVED_OUTPUT_TOKENS'] = '128'
+        os.environ['L2B_KEEP_RECENT_TURNS'] = '2'
+        os.environ['KEEP_RECENT_TOOL_RESULTS'] = '2'
+        history = [
+            {'role': 'user', 'content': '旧第1轮 ' + ('历史正文' * 400)},
+            {'role': 'assistant', 'content': '旧第1轮回答 ' + ('历史回答' * 400)},
+            {'role': 'user', 'content': '旧第2轮 ' + ('历史补充' * 400)},
+            {'role': 'assistant', 'content': '旧第2轮回答 ' + ('历史结论' * 400)},
+            {'role': 'user', 'content': '最近旧第3轮问题'},
+            {'role': 'assistant', 'content': '最近旧第3轮回答'},
+        ]
+        summary_payload = {
+            'goal': '总结旧轮次历史任务',
+            'constraints': [],
+            'confirmed_facts': ['旧轮次已确认历史结论'],
+            'files': [],
+            'decisions': [],
+            'todos': [],
+            'open_questions': [],
+            'recent_errors': [],
+        }
+        self.plans.append([
+            {
+                'type': 'final',
+                'content': json.dumps(summary_payload, ensure_ascii=False),
+                'usage': {'prompt_tokens': 40, 'completion_tokens': 12, 'total_tokens': 52},
+            },
+            {'type': 'final', 'answer': '摘要后网页完成'},
+        ])
+        status, _, body = self._request('/api/chat', {
+            'message': '当前问题：基于旧轮次继续',
+            'history': history,
+        })
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data['status'], 'done')
+        self.assertEqual(data['answer'], '摘要后网页完成')
+        ctx = data['events'][0]['context']
+        self.assertEqual(ctx['context_policy']['model_context_tokens'], 1024)
+        self.assertEqual(ctx['context_policy']['context_trigger_ratio'], 0.1)
+        self.assertEqual(ctx['context_policy']['l2b_keep_recent_turns'], 2)
+        self.assertEqual(ctx['context_policy']['token_counter'], 'heuristic-v1')
+        self.assertIn('context_budget', ctx)
+
+        model_events = [e for e in data['events'] if e['type'] == 'model']
+        self.assertEqual(len(model_events), 1)
+        event = model_events[0]
+        l2b = event['l2b']
+        self.assertEqual(l2b['status'], 'generated')
+        self.assertTrue(l2b['triggered'])
+        self.assertRegex(l2b['summary_id'], r'^sum_[0-9a-f]{12}$')
+        self.assertEqual(l2b['covered_start'], 1)
+        self.assertEqual(l2b['covered_end'], 5)
+        self.assertEqual(l2b['kept_recent_turns'], 2)
+        self.assertIn('summary', l2b)
+        self.assertEqual(l2b['preservation']['rate'], 1.0)
+        self.assertEqual(l2b['summary_call']['usage']['total_tokens'], 52)
+        self.assertTrue(event['context_budget']['triggered'])
+        self.assertGreater(event['context_budget']['saved_tokens'], 0)
+        preview = event['input_preview']
+        self.assertTrue(any(row.get('summary_injected') for row in preview))
+        self.assertEqual(len(data['summaries']), 1)
+        self.assertEqual(data['summaries'][0]['summary_id'], l2b['summary_id'])
+
+        self.assertEqual(len(self.seen), 2)
+        main_input = json.dumps(self.seen[1], ensure_ascii=False)
+        self.assertIn('[L2b 会话摘要]', main_input)
+        self.assertIn('最近旧第3轮问题', main_input)
+        self.assertIn('当前问题：基于旧轮次继续', main_input)
+        self.assertNotIn('历史正文' * 50, main_input)
+        self.assertNotIn('[L2b 会话摘要]', json.dumps(data['history'], ensure_ascii=False))
 
     def test_chat_keeps_history_across_turns(self):
         self.plans.append([{'type': 'final', 'answer': '第一轮回答'}])
