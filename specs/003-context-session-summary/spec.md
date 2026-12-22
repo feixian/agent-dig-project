@@ -3,6 +3,7 @@
 状态：spec_draft（待用户确认 Open Questions 后转 approved；确认前不改实现）
 最后更新：2026-12-21
 依赖：002 已 done；设计输入见 `docs/context-management.md` 第 7 节候选 003；宪章 2/3/6 豁免边界见 `specs/STATUS.md`
+阶段阐述（Why / 设计思考点 / 取舍 / 边界）：`specs/003-context-session-summary/rationale.md`
 
 ## 1. 目标
 

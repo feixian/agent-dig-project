@@ -12,8 +12,7 @@
     ├─ 002-context-governance/ # 最近完成阶段（done）
     └─ 003-context-session-summary/ # 当前阶段（spec_draft）
        ├─ spec.md            # 要什么（不写实现）
-       ├─ plan.md            # 怎么做（模块 / 接口 / 文件）
-       └─ tasks.md           # 有序任务 + 状态 + 验收方式
+       └─ rationale.md       # 阶段阐述（Why / 设计思考点 / 取舍 / 边界）
 
 ## 阶段状态机
 

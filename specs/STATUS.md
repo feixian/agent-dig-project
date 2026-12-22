@@ -7,7 +7,7 @@
 | 000 | 脏环骨架（walking skeleton） | done | — | — | — | 初版假模型骨架已被 001 取代并清理 |
 | 001 | 最小可用 Agent（真实大模型 + 工具 + 过程追踪 + 输出/上下文控制） | done | done | done | done（T1–T13 全 [x]） | 用户 2026-12-21 确认收口；CLI + 网页对话 + 过程追踪 + 可调预算/继续执行 + 可见决策链 + 工具输出上限 + 旧结果压缩；26 个离线测试通过 |
 | 002 | 上下文与工具结果治理（L1 完整化 + L2a 升级） | done | done | done | done（T1–T8 全 [x]） | SQLite artifact 落盘 + result_id + read_tool_result 分页回读 + 预算触发压缩 + 钉住最近错误/写入 + 类型感知预览 + 网页透明展示；38 个离线测试 + 真实模型/浏览器 E2E 通过 |
-| 003 | 会话级摘要与上下文窗口预算（L2b） | spec_draft | draft | — | — | 待用户确认 Open Questions 后转 approved；见 `specs/003-context-session-summary/spec.md` |
+| 003 | 会话级摘要与上下文窗口预算（L2b） | spec_draft | draft | — | — | 待用户确认 Open Questions 后转 approved；见 `specs/003-context-session-summary/spec.md`；阶段阐述见同目录 `rationale.md` |
 
 ## 001 交付物
 

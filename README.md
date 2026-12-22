@@ -31,7 +31,7 @@
 - 项目宪章：`specs/constitution.md`
 - 进度看板：`specs/STATUS.md`
 - 已完成阶段：`specs/001-minimal-agent/spec.md`、`specs/002-context-governance/spec.md`
-- 进行中：`specs/003-context-session-summary/spec.md`（L2b spec_draft，待确认后进入 plan/tasks）
+- 进行中：`specs/003-context-session-summary/spec.md`（L2b spec_draft，待确认后进入 plan/tasks；阶段阐述见同目录 `rationale.md`）
 - 下一阶段候选：003 会话级摘要 + token/窗口预算（待立项）；004 审批与治理；005 状态持久化与恢复；006 SSE；007 artifact/trace 归档与保留策略
 - 宪章条款落地台账（含 2/3/6 延后豁免边界）：`specs/STATUS.md`
 
