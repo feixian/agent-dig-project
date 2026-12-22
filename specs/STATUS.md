@@ -35,7 +35,7 @@
 - 摘要与恢复：8 字段结构化摘要（goal/constraints/confirmed_facts/files/decisions/todos/open_questions/recent_errors）；确定性 references 记录消息区间、`result_id` 列表、路径/错误码/关键数字/关键标记；identifier 保留率自动校验；`summaries` 表保存摘要 JSON、原文快照、token 估算与模型名；失败/超时/非法格式/摘要不更短均降级 L2a 并记录原因
 - 可观测性：`context_policy` / `context_budget` / `l2b` / `input_preview.summary_injected` 全覆盖；网页显示触发线、输出预留、摘要前后 token、覆盖区间、`summary_id`、保留项、摘要调用统计、保留率与降级原因
 - 测试与真实验收：`scripts\test.cmd` → **Ran 55 tests in 8.457s — OK**（002 原 38 项 + 003 新增 17 项）；`py_compile` 与内联 JS 语法通过；真实 `deepseek-flash` 4 轮 E2E：第 3 轮触发 L2b（覆盖消息 `[1, 8)`，预算 10185 → 9165，`saved_tokens=1020`，identifier 13/13 保留），第 4 轮 `read_tool_result` 两次 `ok` 回读确认第 55 行 `NEEDLE_7Q9-ORBIT-4821` 与第 56 行 `status=NOT_FOUND critical_number=4821`，缓存复用（`reused_cache`）生效；脱敏证据见 `specs/003-context-session-summary/evidence/e2e-summary.json`；浏览器实测 3 轮，控制台 0 错误
-- 文档：`specs/003-context-session-summary/{rationale,spec,plan,tasks}.md`、`docs/architecture.md`、`docs/context-management.md`、根 `README.md`、`agent-lab/README.md`
+- 文档：`specs/003-context-session-summary/{rationale,spec,plan,tasks}.md`、`docs/architecture.md`、`docs/context-management.md`、`docs/context-flow.md`（机制图解导读）、根 `README.md`、`agent-lab/README.md`
 
 ## 宪章条款落地台账
 
@@ -69,3 +69,4 @@
 ## 设计输入（非正式 spec）
 
 - `docs/context-management.md`：上下文与工具输出治理分析（协议层/运行层区别、L0–L3 主流做法、001/002/003 完成度与落地结果、候选 004–008 任务草案；候选编号与状态以本看板为准）
+- `docs/context-flow.md`：上下文流转与压缩机制图解导读（完整底稿 `state.messages` vs 临时 `model_messages`、L2a/L2b 对照与触发条件、`result_id` 与 `read_tool_result` 本地回读闭环、网页过程追踪字段对照、常见误解与边界）
