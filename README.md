@@ -28,6 +28,7 @@
 ## 规格与进度（SDD）
 
 - 工作方式与规则：`specs/README.md`
+- Agent 项目约定（新会话自动加载）：`AGENTS.md`
 - 项目宪章：`specs/constitution.md`
 - 进度看板：`specs/STATUS.md`
 - 已完成阶段：`specs/001-minimal-agent/spec.md`、`specs/002-context-governance/spec.md`

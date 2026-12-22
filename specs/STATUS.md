@@ -1,6 +1,6 @@
 # SDD 进度看板
 
-> 唯一进度来源。开工 / 收工 / 验收时更新。
+> 唯一进度来源。开工 / 收工 / 验收时更新。每个阶段同时维护 `rationale.md`（Why）、`spec.md`（What）、`plan.md / tasks.md`（How）；规则见 `specs/README.md` 与根目录 `AGENTS.md`。
 
 | 阶段 | 名称 | 状态 | spec | plan | tasks | 备注 |
 |---|---|---|---|---|---|---|

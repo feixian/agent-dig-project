@@ -7,7 +7,7 @@
     specs/
     ├─ constitution.md       # 项目宪章：跨阶段不变的硬约束
     ├─ STATUS.md             # 进度看板：唯一进度来源
-    ├─ 000-template/         # 新阶段模板（spec / plan / tasks）
+    ├─ 000-template/         # 新阶段模板（rationale / spec / plan / tasks）
     ├─ 001-minimal-agent/    # 已归档（done）
     ├─ 002-context-governance/ # 最近完成阶段（done）
     └─ 003-context-session-summary/ # 当前阶段（spec_draft）
@@ -35,4 +35,6 @@
 5. **进度只在 STATUS.md 改**：开工标 in_progress，收工勾 tasks 并写证据。
 6. **变更走回写**：发现 spec 错了 → 先改 spec → 确认 → 改 plan/tasks → 再写代码。
 7. **没有证据不算 done**：验证命令的输出 / 断言 / 现象写进 tasks.md。
+8. **每阶段必须有 rationale.md**：在 spec 立项时同步写清 Why（问题、设计思考点、取舍、明确不做与边界）；后续关键决策或边界变化要回写并记变更记录；spec / plan / tasks / STATUS 与设计笔记链接它，不把 Why 只留在聊天记录里。
+9. **阶段文档三件套**：`rationale.md`（Why）+ `spec.md`（What）+ `plan.md / tasks.md`（How）；模板见 `specs/000-template/`，项目级约定见根目录 `AGENTS.md`。
 
