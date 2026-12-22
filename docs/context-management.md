@@ -2,7 +2,7 @@
 
 > 状态：design-note + 002/003 done（正式规格见 `specs/002-context-governance/`、`specs/003-context-session-summary/`）  
 > 日期：2026-12-22  
-> 关联：`docs/architecture.md`、`specs/001-minimal-agent/`、`specs/002-context-governance/`、`specs/003-context-session-summary/`、`specs/STATUS.md`、`agent-lab/agentlab/loop.py`、`agent-lab/agentlab/artifacts.py`、`agent-lab/agentlab/context_budget.py`、`agent-lab/agentlab/summaries.py`  
+> 关联：`docs/architecture.md`、`docs/context-flow.md`（机制图解导读）、`specs/001-minimal-agent/`、`specs/002-context-governance/`、`specs/003-context-session-summary/`、`specs/STATUS.md`、`agent-lab/agentlab/loop.py`、`agent-lab/agentlab/artifacts.py`、`agent-lab/agentlab/context_budget.py`、`agent-lab/agentlab/summaries.py`  
 > 使用方式：本文保留 001 时期的讨论、主流做法与后续候选拆解；002 与 003 已按 SDD 完成并通过测试验证（结果见第 8 节）。下一步从第 7 节候选 004 起继续按 SDD 立项，候选编号与状态以 `specs/STATUS.md` 为准。
 
 ## 1. 结论摘要

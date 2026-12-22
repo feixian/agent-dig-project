@@ -204,4 +204,5 @@ stopped: {step, answer, progress, max_steps, status}
 ## 10. 专题设计
 
 - 上下文与工具输出治理（主流做法、L0–L3 分层、002/003 决议与落地结果、候选 004+ 任务草案）：`docs/context-management.md`
+- 上下文流转与压缩机制图解（完整底稿 → 模型输入副本、L2a/L2b 对照、`result_id` 本地回读闭环）：`docs/context-flow.md`
 

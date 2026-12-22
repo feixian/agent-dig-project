@@ -26,6 +26,7 @@
 
 - 整体架构：`docs/architecture.md`
 - 上下文与工具输出治理（L0–L3、002/003 落地结果与 004+ 候选）：`docs/context-management.md`
+- 上下文流转与压缩机制图解（对照网页过程追踪阅读）：`docs/context-flow.md`
 
 ## 规格与进度（SDD）
 
