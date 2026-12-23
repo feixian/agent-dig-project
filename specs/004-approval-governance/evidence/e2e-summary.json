@@ -1,0 +1,55 @@
+{
+  "stage": "004-approval-governance",
+  "verified_at": "2026-12-23",
+  "offline": {
+    "command": "scripts\\test.cmd",
+    "result": "Ran 79 tests in 12.425s - OK",
+    "existing_001_003_tests": 55,
+    "new_004_tests": 24,
+    "red_green": "新增 Web API 测试先在 Windows 暴露 WinError 10053；修复审批接口先耗尽请求体再校验 approval_id 后转绿"
+  },
+  "compile_and_frontend": {
+    "python_compile": "PY_COMPILE_OK (10 changed/new .py files)",
+    "inline_js_syntax": "ok (1 script block, 34852 chars)"
+  },
+  "live_cli_coding_loop": {
+    "model": "deepseek-flash",
+    "approval_mode": "ask",
+    "steps": 4,
+    "tools": ["list_dir", "bash", "write_file", "write_file", "bash"],
+    "approvals": [
+      {"tool": "bash", "decision": "allow_once", "decision_source": "user", "status": "allowed"},
+      {"tool": "write_file", "decision": "allow_session", "decision_source": "user", "status": "allowed"},
+      {"tool": "write_file", "decision": "allow_session", "decision_source": "session_grant", "status": "allowed"},
+      {"tool": "bash", "decision": "allow_session", "decision_source": "user", "status": "allowed"}
+    ],
+    "files_created": ["calc.py", "test_calc.py"],
+    "test_result": "Ran 2 tests in 0.000s - OK",
+    "status": "done"
+  },
+  "live_web_browser": {
+    "model": "deepseek-flash",
+    "approval_mode": "ask",
+    "task": "Create web_e2e.txt with content WEB_OK using write_file, then briefly confirm.",
+    "approval_card": {
+      "tool": "write_file",
+      "params_summary": {"path": "web_e2e.txt", "content_chars": 6},
+      "buttons": ["允许一次", "本会话始终允许", "拒绝"],
+      "timeout_seconds": 300
+    },
+    "clicked": "本会话始终允许",
+    "steps": 3,
+    "max_steps": 6,
+    "tool_count": 2,
+    "status": "done",
+    "file_content": "WEB_OK",
+    "sqlite_approval": {"decision": "allow_session", "decision_source": "user", "status": "allowed"},
+    "sqlite_idempotency": {"tool": "write_file", "status": "ok", "replay_count": 0},
+    "browser_console_errors": 0
+  },
+  "not_verified_by_design": [
+    "OS 级沙箱 / 进程与网络隔离（spec 明确不做）",
+    "刷新恢复与会话持久化（005）",
+    "真实模型下 Web 拒绝按钮与超时路径（由离线 HTTP / loop 测试覆盖）"
+  ]
+}

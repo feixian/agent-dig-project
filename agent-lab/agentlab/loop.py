@@ -6,11 +6,21 @@ import json
 import queue
 import threading
 import time
+import uuid
 
 from . import config
 from .artifacts import ArtifactStore, RESULT_ID_PATTERN
 from .config import DEFAULT_MAX_STEPS, MAX_STEP_BUDGET, MIN_STEP_BUDGET
 from .context_budget import HeuristicTokenCounter, estimate_request_tokens, evaluate_budget
+from .governance import (
+    ApprovalGovernor,
+    args_digest,
+    build_approval_request,
+    derive_idempotency_key,
+    requires_approval,
+    tool_declarations,
+    validate_tool_scope,
+)
 from .messages import (
     assistant_message,
     assistant_tool_calls_message,
@@ -868,12 +878,32 @@ def run(
     artifact_store=None,
     token_counter=None,
     summary_model=None,
+    approver=None,
+    approval_mode=None,
+    approval_timeout_seconds=None,
+    run_id=None,
 ) -> AgentState:
     try:
         max_steps = int(max_steps)
     except (TypeError, ValueError):
         max_steps = DEFAULT_MAX_STEPS
     max_steps = max(MIN_STEP_BUDGET, min(max_steps, MAX_STEP_BUDGET))
+    if approval_timeout_seconds is None:
+        approval_timeout_seconds = config.approval_timeout_seconds()
+    try:
+        approval_timeout_seconds = int(approval_timeout_seconds)
+    except (TypeError, ValueError):
+        approval_timeout_seconds = config.DEFAULT_APPROVAL_TIMEOUT_SECONDS
+    approval_timeout_seconds = max(
+        config.MIN_APPROVAL_TIMEOUT_SECONDS,
+        min(approval_timeout_seconds, config.MAX_APPROVAL_TIMEOUT_SECONDS),
+    )
+    governor = ApprovalGovernor(
+        mode=approval_mode,
+        approver=approver,
+        timeout_seconds=approval_timeout_seconds,
+    )
+    run_id = run_id or ('run_' + uuid.uuid4().hex[:12])
 
     token_counter = token_counter if token_counter is not None else HeuristicTokenCounter()
     summary_model = summary_model if summary_model is not None else model
@@ -941,6 +971,14 @@ def run(
                 'output_policy': dict(OUTPUT_POLICY),
                 'context_policy': dict(policy),
                 'context_budget': initial_budget,
+                'approval_policy': {
+                    'mode': governor.mode,
+                    'timeout_seconds': governor.timeout_seconds,
+                    'default_decision': 'deny',
+                    'session_grant_scope': 'run',
+                },
+                'tool_policies': tool_declarations(),
+                'run_id': run_id,
             },
         }))
 
@@ -1101,28 +1139,129 @@ def run(
                 name = call['name']
                 args = call['arguments']
                 started = time.perf_counter()
+                reason = call.get('reason') or ''
+                if not reason:
+                    raw_reason = args.get('reason')
+                    reason = raw_reason.strip() if isinstance(raw_reason, str) else ''
+                approval_meta = None
+                idempotency_meta = None
+                idem_key = None
+                executed = False
                 invalid = validate_tool_call(name, args)
                 if invalid is not None:
                     result = dict(invalid)
                     status = 'rejected'
                 else:
-                    executor = executors.get(name)
-                    if executor is None:
-                        result = {'error': 'UNKNOWN_TOOL', 'message': '工具不在白名单：' + str(name), 'retryable': False}
-                        status = 'rejected'
+                    violation = validate_tool_scope(name, args)
+                    if violation is not None:
+                        result = dict(violation)
+                        status = 'error'
                     else:
-                        try:
-                            result = executor(**args)
-                        except Exception as exc:
-                            result = {'error': 'TOOL_EXCEPTION', 'message': str(exc), 'retryable': False}
-                        if not isinstance(result, dict):
-                            result = {'value': result}
-                        status = 'error' if 'error' in result else 'ok'
+                        governed = requires_approval(name)
+                        idem_key = derive_idempotency_key(run_id, name, call['id'], args) if governed else None
+                        existing = artifact_store.get_idempotency(idem_key) if idem_key else None
+                        if existing is not None:
+                            digest = args_digest(name, args)
+                            if existing['args_digest'] != digest:
+                                result = {
+                                    'error': 'IDEMPOTENCY_CONFLICT',
+                                    'message': '幂等键已被不同参数使用：' + idem_key,
+                                    'retryable': False,
+                                }
+                                status = 'error'
+                                idempotency_meta = {'key': idem_key, 'replayed': False, 'conflict': True}
+                            else:
+                                replay = dict(existing['result'])
+                                replay.pop('result_id', None)
+                                replay['replayed'] = True
+                                replay['original_result_id'] = existing['result_id']
+                                replay['idempotency_key'] = idem_key
+                                result = replay
+                                status = existing['status'] or ('error' if 'error' in result else 'ok')
+                                replay_count = artifact_store.record_idempotency_replay(idem_key)
+                                idempotency_meta = {
+                                    'key': idem_key,
+                                    'replayed': True,
+                                    'original_result_id': existing['result_id'],
+                                    'replay_count': replay_count,
+                                }
+                        else:
+                            verdict = {'allowed': True}
+                            if governed:
+                                approval_id = artifact_store.new_approval_id()
+                                request = build_approval_request(
+                                    approval_id,
+                                    step=step,
+                                    call_id=call['id'],
+                                    tool=name,
+                                    args=args,
+                                    reason=reason,
+                                    timeout_seconds=governor.timeout_seconds,
+                                )
+                                verdict = governor.authorize(request)
+                                approval_status = 'allowed' if verdict.get('allowed') else 'denied'
+                                approval_event_payload = {
+                                    'step': step,
+                                    'type': 'approval',
+                                    'status': approval_status,
+                                    'approval_id': approval_id,
+                                    'tool': name,
+                                    'call_id': call['id'],
+                                    'args_digest': request['args_digest'],
+                                    'params_summary': request['params_summary'],
+                                    'reason': reason,
+                                    'decision': verdict.get('decision'),
+                                    'decision_source': verdict.get('source'),
+                                    'allowed': bool(verdict.get('allowed')),
+                                    'latency_ms': int(verdict.get('latency_ms') or 0),
+                                }
+                                if verdict.get('error_code'):
+                                    approval_event_payload['error_code'] = verdict['error_code']
+                                try:
+                                    artifact_store.save_approval(
+                                        approval_id,
+                                        step=step,
+                                        call_id=call['id'],
+                                        tool=name,
+                                        args=args,
+                                        decision=verdict.get('decision') or 'deny',
+                                        decision_source=verdict.get('source') or 'unknown',
+                                        status=approval_status,
+                                        latency_ms=verdict.get('latency_ms') or 0,
+                                    )
+                                except Exception as exc:
+                                    approval_event_payload['approval_persist_error'] = str(exc)
+                                state.events.append(tracer.emit(approval_event_payload))
+                                approval_meta = {
+                                    'approval_id': approval_id,
+                                    'decision': verdict.get('decision'),
+                                    'decision_source': verdict.get('source'),
+                                    'allowed': bool(verdict.get('allowed')),
+                                }
+                            if not verdict.get('allowed', True):
+                                result = {
+                                    'error': verdict.get('error_code') or 'APPROVAL_DENIED',
+                                    'message': verdict.get('message') or ('审批未通过，已拒绝工具 ' + str(name)),
+                                    'retryable': False,
+                                }
+                                if approval_meta:
+                                    result['approval_id'] = approval_meta['approval_id']
+                                status = 'rejected'
+                            else:
+                                executor = executors.get(name)
+                                if executor is None:
+                                    result = {'error': 'UNKNOWN_TOOL', 'message': '工具不在白名单：' + str(name), 'retryable': False}
+                                    status = 'rejected'
+                                else:
+                                    try:
+                                        result = executor(**args)
+                                    except Exception as exc:
+                                        result = {'error': 'TOOL_EXCEPTION', 'message': str(exc), 'retryable': False}
+                                    if not isinstance(result, dict):
+                                        result = {'value': result}
+                                    status = 'error' if 'error' in result else 'ok'
+                                    executed = True
                 latency_ms = int((time.perf_counter() - started) * 1000)
-                reason = call.get('reason') or ''
-                if not reason:
-                    raw_reason = args.get('reason')
-                    reason = raw_reason.strip() if isinstance(raw_reason, str) else ''
 
                 result_id = artifact_store.new_result_id()
                 result['result_id'] = result_id
@@ -1143,6 +1282,23 @@ def run(
                 except Exception as exc:
                     artifact_error = str(exc)
 
+                if executed and idem_key:
+                    try:
+                        artifact_store.save_idempotency(
+                            idem_key,
+                            run_id=run_id,
+                            step=step,
+                            call_id=call['id'],
+                            tool=name,
+                            args_digest=args_digest(name, args),
+                            status=status,
+                            result_id=result_id,
+                            result=result,
+                        )
+                        idempotency_meta = {'key': idem_key, 'replayed': False}
+                    except Exception as exc:
+                        idempotency_meta = {'key': idem_key, 'replayed': False, 'persist_error': str(exc)}
+
                 state.messages.append(tool_message(call['id'], result_json))
                 event_payload = {
                     'step': step,
@@ -1156,6 +1312,10 @@ def run(
                     'artifact_persisted': artifact_persisted,
                     'result': result,
                 }
+                if approval_meta:
+                    event_payload['approval'] = approval_meta
+                if idempotency_meta:
+                    event_payload['idempotency'] = idempotency_meta
                 if artifact_error:
                     event_payload['artifact_error'] = artifact_error
                 event = tracer.emit(event_payload)

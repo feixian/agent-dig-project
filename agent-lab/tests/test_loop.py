@@ -356,7 +356,7 @@ class LoopTests(unittest.TestCase):
             tool('read_file', {'path': 'sub/out.txt'}),
             {'type': 'final', 'answer': 'ok'},
         ])
-        state = run('x', model)
+        state = run('x', model, approval_mode='auto')
         self.assertEqual(state.status, 'done')
         out = Path(self.tmp.name, 'sub', 'out.txt')
         self.assertTrue(out.exists())
@@ -383,13 +383,13 @@ class LoopTests(unittest.TestCase):
     def test_bash_timeout(self):
         cmd = chr(34) + sys.executable + chr(34) + ' -c ' + chr(34) + 'import time; time.sleep(3)' + chr(34)
         model = ScriptedModel([tool('bash', {'command': cmd, 'timeout_sec': 1}), {'type': 'final', 'answer': 'timeout'}])
-        state = run('x', model)
+        state = run('x', model, approval_mode='auto')
         self.assertEqual(events_of(state, 'tool')[0]['result'].get('error'), 'TIMEOUT')
 
     def test_bash_output_truncated(self):
         cmd = chr(34) + sys.executable + chr(34) + ' -c ' + chr(34) + "print('x' * 6000)" + chr(34)
         model = ScriptedModel([tool('bash', {'command': cmd, 'timeout_sec': 10}), {'type': 'final', 'answer': 'ok'}])
-        state = run('x', model)
+        state = run('x', model, approval_mode='auto')
         ev = events_of(state, 'tool')[0]
         result = ev['result']
         self.assertEqual(ev['status'], 'ok')

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import traceback
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,12 +17,67 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from agentlab import config
+from agentlab.artifacts import APPROVAL_ID_PATTERN
 from agentlab.llm.openai_compat import ModelError, OpenAIModel
 from agentlab.loop import run
 
 INDEX_HTML = HERE / 'agentlab' / 'web' / 'index.html'
 MAX_BODY_BYTES = 1024 * 1024
 MAX_HISTORY_ITEMS = 400
+APPROVAL_CHOICES = ('allow_once', 'allow_session', 'deny')
+
+
+class WebApprovalBroker:
+    '''进程内待审批登记：/api/chat 线程阻塞等决定，/api/approvals 提供列表与提交。'''
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._pending = {}
+        self._decisions = {}
+
+    def create_approver(self):
+        def approver(request):
+            approval_id = request.get('approval_id')
+            entry = {'request': dict(request), 'event': threading.Event(), 'decision': None}
+            with self._lock:
+                self._pending[approval_id] = entry
+            raw_timeout = request.get('timeout_seconds')
+            try:
+                timeout_seconds = float(raw_timeout) if raw_timeout else float(config.approval_timeout_seconds())
+            except (TypeError, ValueError):
+                timeout_seconds = float(config.approval_timeout_seconds())
+            try:
+                if not entry['event'].wait(timeout=max(0.01, timeout_seconds)):
+                    return 'timeout'
+                return entry['decision'] or 'deny'
+            finally:
+                with self._lock:
+                    self._pending.pop(approval_id, None)
+        return approver
+
+    def pending(self) -> list:
+        with self._lock:
+            items = [dict(entry['request']) for entry in self._pending.values()]
+        items.sort(key=lambda item: (item.get('step') or 0, item.get('approval_id') or ''))
+        return items
+
+    def decide(self, approval_id: str, decision) -> tuple:
+        value = decision.strip().lower() if isinstance(decision, str) else ''
+        if value not in APPROVAL_CHOICES:
+            return 400, {'error': 'INVALID_DECISION', 'message': 'decision 必须是 allow_once / allow_session / deny'}
+        with self._lock:
+            entry = self._pending.get(approval_id)
+            if entry is None:
+                previous = self._decisions.get(approval_id)
+                if previous is not None:
+                    return 200, {'ok': True, 'approval_id': approval_id, 'decision': previous, 'idempotent_replay': True}
+                return 404, {'error': 'NOT_FOUND', 'message': '没有待审批请求：' + str(approval_id)}
+            if entry['decision'] is not None:
+                return 200, {'ok': True, 'approval_id': approval_id, 'decision': entry['decision'], 'idempotent_replay': True}
+            entry['decision'] = value
+            self._decisions[approval_id] = value
+            entry['event'].set()
+        return 200, {'ok': True, 'approval_id': approval_id, 'decision': value}
 
 
 def build_model(cfg):
@@ -73,6 +129,9 @@ class AgentHandler(BaseHTTPRequestHandler):
                     'max_steps': config.DEFAULT_MAX_STEPS,
                     'min_steps': config.MIN_STEP_BUDGET,
                     'max_steps_limit': config.MAX_STEP_BUDGET,
+                    'approval_mode': config.approval_mode(),
+                    'approval_modes': list(config.APPROVAL_MODES),
+                    'approval_timeout_seconds': config.approval_timeout_seconds(),
                     'error': str(exc),
                 })
                 return
@@ -81,12 +140,46 @@ class AgentHandler(BaseHTTPRequestHandler):
                 'max_steps': cfg.max_steps,
                 'min_steps': config.MIN_STEP_BUDGET,
                 'max_steps_limit': config.MAX_STEP_BUDGET,
+                'approval_mode': cfg.approval_mode,
+                'approval_modes': list(config.APPROVAL_MODES),
+                'approval_timeout_seconds': cfg.approval_timeout_seconds,
             })
+            return
+        if path == '/api/approvals':
+            self._json(200, {'pending': self.server.approval_broker.pending()})
             return
         self._json(404, {'error': 'NOT_FOUND'})
 
+    def _handle_approval_decision(self, path):
+        approval_id = path[len('/api/approvals/'):]
+        try:
+            length = int(self.headers.get('Content-Length') or '0')
+        except ValueError:
+            self._json(400, {'error': 'INVALID_CONTENT_LENGTH'})
+            return
+        if length <= 0 or length > MAX_BODY_BYTES:
+            self._json(413 if length > MAX_BODY_BYTES else 400, {'error': '请求体为空或过大'})
+            return
+        raw = self.rfile.read(length)
+        if not APPROVAL_ID_PATTERN.fullmatch(approval_id):
+            self._json(400, {'error': 'INVALID_APPROVAL_ID', 'message': 'approval_id 格式不合法'})
+            return
+        try:
+            payload = json.loads(raw.decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._json(400, {'error': '请求体不是合法 JSON'})
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {'error': '请求体必须是 JSON 对象'})
+            return
+        code, body = self.server.approval_broker.decide(approval_id, payload.get('decision'))
+        self._json(code, body)
+
     def do_POST(self):
         path = urlparse(self.path).path
+        if path.startswith('/api/approvals/'):
+            self._handle_approval_decision(path)
+            return
         if path != '/api/chat':
             self._json(404, {'error': 'NOT_FOUND'})
             return
@@ -139,7 +232,11 @@ class AgentHandler(BaseHTTPRequestHandler):
             max_steps = requested_max if requested_max is not None else cfg.max_steps
             model = self.server.model_factory(cfg)
             trace_path = _trace_path(cfg) if self.server.write_trace else None
-            state = run(message.strip(), model, max_steps=max_steps, history=history, trace_path=trace_path)
+            approver = self.server.approval_broker.create_approver()
+            state = run(
+                message.strip(), model, max_steps=max_steps, history=history,
+                trace_path=trace_path, approver=approver,
+            )
         except config.ConfigError as exc:
             self._json(400, {'error': '配置错误：' + str(exc)})
             return
@@ -160,6 +257,7 @@ class AgentHandler(BaseHTTPRequestHandler):
             'history': state.messages[1:],
             'summaries': state.summaries,
             'model': cfg.model,
+            'approval_mode': config.approval_mode(),
         })
 
 
@@ -167,6 +265,7 @@ def make_server(host='127.0.0.1', port=8000, model_factory=None, write_trace=Tru
     server = ThreadingHTTPServer((host, port), AgentHandler)
     server.model_factory = model_factory or build_model
     server.write_trace = write_trace
+    server.approval_broker = WebApprovalBroker()
     return server
 
 

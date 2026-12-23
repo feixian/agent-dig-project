@@ -1,9 +1,9 @@
-# 上下文与工具输出治理 · 设计笔记（002/003 已落地，面向 004+）
+# 上下文与工具输出治理 · 设计笔记（002/003 已 done，004 实现验证完成待验收）
 
-> 状态：design-note + 002/003 done（正式规格见 `specs/002-context-governance/`、`specs/003-context-session-summary/`）  
+> 状态：design-note + 002/003 done、004 in_progress（实现与验证完成，待用户验收；正式规格见 `specs/002-context-governance/`、`specs/003-context-session-summary/`、`specs/004-approval-governance/`）
 > 日期：2026-12-22  
 > 关联：`docs/architecture.md`、`docs/context-flow.md`（机制图解导读）、`specs/001-minimal-agent/`、`specs/002-context-governance/`、`specs/003-context-session-summary/`、`specs/STATUS.md`、`agent-lab/agentlab/loop.py`、`agent-lab/agentlab/artifacts.py`、`agent-lab/agentlab/context_budget.py`、`agent-lab/agentlab/summaries.py`  
-> 使用方式：本文保留 001 时期的讨论、主流做法与后续候选拆解；002 与 003 已按 SDD 完成并通过测试验证（结果见第 8 节）。下一步从第 7 节候选 004 起继续按 SDD 立项，候选编号与状态以 `specs/STATUS.md` 为准。
+> 使用方式：本文保留 001 时期的讨论、主流做法与后续候选拆解；002 与 003 已按 SDD 完成并通过测试验证，004 已实现并完成验证、待用户验收（结果见第 8 节）。后续从第 7 节候选 005 起继续按 SDD 立项，候选编号与状态以 `specs/STATUS.md` 为准。
 
 ## 1. 结论摘要
 
@@ -132,7 +132,7 @@
 
 **当前明确不做**：每条工具输出都调用 LLM 摘要；向量数据库；伪造或展示模型隐藏思维链；无条件删除历史。
 
-## 7. 后续阶段任务草案（004+；002/003 已完成）
+## 7. 后续阶段任务草案（005+；002/003 已完成，004 实现验证待验收）
 
 > 候选编号与状态以 `specs/STATUS.md` 为准；本节仅为立项前的设计输入草稿，不替代正式 spec。
 
@@ -164,17 +164,18 @@
 - 评估：needle 测试（关键信息藏在长输出尾部/旧轮次）、多文件任务准确率、步数、token；不降准确率才默认开启，保留开关/回退。
 - 可选 L2c（subagent 子上下文隔离）：未纳入 003，留作后续候选，有真实需求再立项。
 
-### 候选 004：审批与治理（宪章 2/3/6）
+### 004：审批与治理（宪章 2/3/6；in_progress，实现验证完成待验收）
 
 - 显式声明每个工具的读写属性与 scope；执行层校验，不依赖 prompt。
 - 写操作/不可逆操作审批关卡（如 `write_file`、`bash` 及未来的外发工具）；审批结果可审计。
 - 幂等键与重试去重；`bash` 的沙箱/工作区隔离边界收敛。
-- 状态：deferred（豁免中，见 `specs/STATUS.md` 宪章条款台账）；仅本机单用户实验可使用，禁止生产/远程/无人值守；进入这些场景前必须先完成本项。
+- 状态：in_progress（2026-12-23 实现与验证完成，待用户验收；见 `specs/004-approval-governance/` 与 `specs/STATUS.md` 宪章条款台账）。已落盘：5 工具治理声明、scope 前置校验、默认 ask 审批 + 会话授权（auto/deny 显式）、无通道 fail closed、超时拒绝、SQLite approvals / idempotency 台账、Web 审批 API/卡片与 CLI 审批提示；仍不做 OS 级沙箱，生产 / 远程 / 无人值守使用前必须补齐沙箱与策略体系。
 
 ### 候选 005：状态持久化与恢复（宪章 10）
 
 - `state` dump/load、会话存储与刷新恢复；解决网页 history 仅在浏览器内存、超过 400 条或 1MB 上限的问题。
 - 可复用 003 已落地的 `state.summaries` 与 `summaries` 表，避免每个请求重算摘要；原文仍可从 artifact/trace 追溯。
+- 边界与市场对照：见 `docs/state-and-memory.md`（005 是会话状态持久化，不是 L3 长期记忆）。
 
 ### 候选 006：SSE 流式推送过程事件
 
@@ -189,6 +190,7 @@
 - SQLite + FTS5 全文检索先行；表：sessions、messages、artifacts、summaries、facts、pointers；摘要和事实可追溯到原文。
 - 确有模糊语义检索需求再加 embedding/向量库（第三方依赖届时再评估）；处理实体/事实去重、过期、冲突、权限与隐私。
 - 适用场景：跨会话记忆、长期助手、超大知识库；单会话编码 Agent 先用 L1/L2 足够。
+- 与 005 的分层边界及市场记忆形态：见 `docs/state-and-memory.md`。
 
 ## 8. 002 / 003 决议与落地结果
 
@@ -226,10 +228,19 @@
 - 摘要结构化校验 + 确定性 references（`message_range`、`result_ids`、`source_identifiers{paths,error_codes,key_numbers,key_literals}`）；`preservation.rate` 必须为 1.0，missing 非空即拒绝注入。
 - **验证证据（2026-12-22）**：`scripts\test.cmd` → **Ran 55 tests in 8.457s — OK**（002 原 38 项 + 003 新增 17 项）；Python 编译与内联 JS 语法通过；真实 `deepseek-flash` 4 轮 E2E：第 3 轮触发 L2b（`summary_id=sum_e4ff05ec7b06`，覆盖消息 `[1, 8)`，budget before 10185 → after 9165，`saved_tokens=1020`，identifier 13/13 保留率 100%），第 4 轮两次 `read_tool_result` 回读原文确认第 55 行 `NEEDLE_7Q9-ORBIT-4821` 与第 56 行 `status=NOT_FOUND critical_number=4821`，同覆盖区间缓存复用生效；浏览器实测 3 轮、控制台 0 错误。脱敏证据见 `specs/003-context-session-summary/evidence/e2e-summary.json`。
 
+### 004 决议与落地结果（2026-12-23，待用户验收）
+
+- 默认 `ask` + 会话 grant（单次任务运行内有效）；显式 `auto` 保留审计、仅本机受信开关；`deny` 只读拒绝；无 approver 或审批超时按拒绝并返回类型化错误（`APPROVAL_REQUIRED` / `APPROVAL_TIMEOUT`）。
+- 执行顺序固定为 schema → scope → 幂等查找 → 审批 → 单次执行 → 台账；`write_file` / `bash` 重放同 key 同参数返回首次结果（`replayed=true` + `original_result_id`），同 key 不同参数返回 `IDEMPOTENCY_CONFLICT`。
+- Web 采用同步 `/api/chat` + 进程内 `WebApprovalBroker` + 短轮询 `/api/approvals`（不依赖 SSE）；CLI 交互提示 y/a/n；审批事件带 `approval_id` / `params_summary` / `decision_source` / `latency_ms` 并写入 trace 与 `approvals` 表。
+- 验证：`scripts\test.cmd` 79 tests OK（001–003 原 55 项无回退）；真实模型 CLI `ask` 编码闭环（读 → 写 calc.py/test_calc.py → bash 跑 unittest 2 tests OK）；真实浏览器审批卡片点击「本会话始终允许」完成写入、SQLite 台账对账一致、控制台 0 错误。证据见 `specs/004-approval-governance/tasks.md` 与 `evidence/e2e-summary.json`。
+
 ## 9. 变更记录
 
 - 2026-12-21 初稿：沉淀 001 后续讨论——协议层/运行层区别、L0–L3 主流做法、001 当前实现与风险、候选 002/003/004 任务草案、002 待确认问题。
 - 2026-12-21 002 落地回写：记录 002 六项决议、实现细化与测试/真实模型/浏览器验证结果；002 已标 done，后续候选转为 003/004。
 - 2026-12-21 002 收尾补强：Git 基线 + `.gitignore`；新增宪章条款台账与 2/3/6 延后豁免边界；`scripts/test.cmd` 一键验证；运行产物保留策略与脱敏 E2E 证据摘要；候选清单统一为 003（L2b）、004（审批与治理）、005（状态持久化）、006（SSE）、007（artifact/trace 归档）、008（L3）。
 - 2026-12-22 003 落地回写：记录 003 六项决议、实现细节与离线/真实模型/浏览器验证结果；003 标 done，候选清单转为 004+（004 建议优先）。
+- 2026-12-23 004 落地回写：记录审批治理、幂等与审计实现、79 项离线测试、真实模型 CLI 编码闭环与真实浏览器审批闭环；004 保持 in_progress（任务全勾，待用户验收）。
+- 2026-12-22 专题补充：新增 `docs/state-and-memory.md`（005/008 边界与市场记忆分层）与 `docs/agent-landscape.md`（001–003 市场对标与差距清单）；候选 005/008 加边界链接，候选编号与排期仍以 `specs/STATUS.md` 为准。
 

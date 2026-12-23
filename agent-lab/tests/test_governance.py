@@ -1,0 +1,744 @@
+'''离线测试：004 审批与治理（工具声明 / 审批策略 / 幂等 / 台账 / Web / CLI）。'''
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from agentlab import config, governance
+from agentlab.artifacts import APPROVAL_ID_PATTERN, IDEMPOTENCY_KEY_PATTERN, ArtifactStore
+from agentlab.governance import (
+    ApprovalGovernor,
+    args_digest,
+    build_approval_request,
+    derive_idempotency_key,
+    invoke_approver,
+    requires_approval,
+    summarize_params,
+    tool_declarations,
+    validate_tool_scope,
+)
+from agentlab.loop import run
+from agentlab.tools.builtin import (
+    MAX_BASH_OUTPUT,
+    MAX_BASH_TIMEOUT,
+    MAX_LIST_ENTRIES,
+    MAX_READ_CHARS,
+)
+from app import _cli_approver
+from webapp import make_server
+
+
+class ScriptedModel:
+    def __init__(self, decisions):
+        self.decisions = list(decisions)
+
+    def decide(self, messages, tools):
+        if self.decisions:
+            return self.decisions.pop(0)
+        return {'type': 'final', 'answer': 'done'}
+
+
+def tool(name, arguments, call_id='c1'):
+    args = dict(arguments)
+    args.setdefault('reason', '治理测试调用')
+    return {'type': 'tool', 'tool_calls': [{'id': call_id, 'name': name, 'arguments': args}]}
+
+
+def events_of(state, kind):
+    return [e for e in state.events if e.get('type') == kind]
+
+
+class GovernanceEnvTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.artifact_tmp = tempfile.TemporaryDirectory()
+        self.env_keys = (
+            'WORKSPACE_DIR',
+            'ARTIFACT_DIR',
+            'OPENAI_API_KEY',
+            'MAX_STEPS',
+            'KEEP_RECENT_TOOL_RESULTS',
+            'OLD_TOOL_RESULT_MAX_CHARS',
+            'TOOL_RESULT_BUDGET_CHARS',
+            'MODEL_CONTEXT_TOKENS',
+            'CONTEXT_TRIGGER_RATIO',
+            'RESERVED_OUTPUT_TOKENS',
+            'L2B_KEEP_RECENT_TURNS',
+            'SUMMARY_TIMEOUT_SECONDS',
+            'APPROVAL_MODE',
+            'APPROVAL_TIMEOUT_SECONDS',
+        )
+        self.old_env = {key: os.environ.get(key) for key in self.env_keys}
+        os.environ['WORKSPACE_DIR'] = self.tmp.name
+        os.environ['ARTIFACT_DIR'] = str(Path(self.artifact_tmp.name, 'artifacts'))
+        os.environ['OPENAI_API_KEY'] = 'test-key'
+        os.environ['MAX_STEPS'] = '20'
+        os.environ['KEEP_RECENT_TOOL_RESULTS'] = '3'
+        os.environ['OLD_TOOL_RESULT_MAX_CHARS'] = '360'
+        os.environ['TOOL_RESULT_BUDGET_CHARS'] = '12000'
+        for key in (
+            'MODEL_CONTEXT_TOKENS',
+            'CONTEXT_TRIGGER_RATIO',
+            'RESERVED_OUTPUT_TOKENS',
+            'L2B_KEEP_RECENT_TURNS',
+            'SUMMARY_TIMEOUT_SECONDS',
+            'APPROVAL_MODE',
+            'APPROVAL_TIMEOUT_SECONDS',
+        ):
+            os.environ.pop(key, None)
+
+    def tearDown(self):
+        for key, old in self.old_env.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+        self.artifact_tmp.cleanup()
+        self.tmp.cleanup()
+
+    def store(self):
+        return ArtifactStore(config.artifact_db_path())
+
+
+class GovernanceDeclarationTests(GovernanceEnvTestCase):
+    def test_tool_policies_cover_registered_tools_and_are_copied(self):
+        declarations = tool_declarations()
+        self.assertEqual(
+            set(declarations),
+            {'read_file', 'write_file', 'list_dir', 'bash', 'read_tool_result'},
+        )
+        required = {
+            'access', 'scope', 'approval', 'timeout_seconds',
+            'max_output_chars', 'max_output_entries', 'max_retries',
+        }
+        for name, spec in declarations.items():
+            self.assertTrue(required.issubset(spec), name)
+            self.assertEqual(spec['max_retries'], 0, name)
+        self.assertEqual(declarations['read_file']['access'], 'read')
+        self.assertEqual(declarations['read_file']['max_output_chars'], MAX_READ_CHARS)
+        self.assertEqual(declarations['list_dir']['max_output_entries'], MAX_LIST_ENTRIES)
+        self.assertEqual(declarations['bash']['access'], 'exec')
+        self.assertEqual(declarations['bash']['scope'], 'workspace_cwd')
+        self.assertEqual(declarations['bash']['timeout_seconds'], MAX_BASH_TIMEOUT)
+        self.assertEqual(declarations['bash']['max_output_chars'], MAX_BASH_OUTPUT)
+        declarations['read_file']['access'] = 'mutated'
+        self.assertEqual(tool_declarations()['read_file']['access'], 'read')
+
+    def test_requires_approval_only_for_mutating_tools(self):
+        self.assertFalse(requires_approval('read_file'))
+        self.assertFalse(requires_approval('list_dir'))
+        self.assertFalse(requires_approval('read_tool_result'))
+        self.assertTrue(requires_approval('write_file'))
+        self.assertTrue(requires_approval('bash'))
+        self.assertFalse(requires_approval('unknown'))
+
+    def test_approval_config_defaults_invalid_values_and_env(self):
+        self.assertEqual(config.approval_mode(), 'ask')
+        self.assertEqual(config.approval_timeout_seconds(), 300)
+        os.environ['APPROVAL_MODE'] = 'unexpected'
+        self.assertEqual(config.approval_mode(), 'ask')
+        os.environ['APPROVAL_MODE'] = 'AUTO'
+        self.assertEqual(config.approval_mode(), 'auto')
+        os.environ['APPROVAL_TIMEOUT_SECONDS'] = '0'
+        self.assertEqual(config.approval_timeout_seconds(), 1)
+        os.environ['APPROVAL_TIMEOUT_SECONDS'] = '99999'
+        self.assertEqual(config.approval_timeout_seconds(), 3600)
+        os.environ['APPROVAL_TIMEOUT_SECONDS'] = 'bad'
+        self.assertEqual(config.approval_timeout_seconds(), 300)
+        os.environ['APPROVAL_TIMEOUT_SECONDS'] = '77'
+        cfg = config.load_config()
+        self.assertEqual(cfg.approval_mode, 'auto')
+        self.assertEqual(cfg.approval_timeout_seconds, 77)
+        policy = config.approval_policy()
+        self.assertEqual(policy['mode'], 'auto')
+        self.assertEqual(policy['default_decision'], 'deny')
+        self.assertEqual(policy['session_grant_scope'], 'run')
+
+    def test_scope_validation_rejects_outside_workspace(self):
+        self.assertIsNone(validate_tool_scope('write_file', {'path': 'ok.txt'}))
+        self.assertIsNone(validate_tool_scope('read_file', {'path': 'sub/a.txt'}))
+        self.assertIsNone(validate_tool_scope('list_dir', {}))
+        self.assertIsNone(validate_tool_scope('bash', {'command': 'echo hi'}))
+        escaped = validate_tool_scope('write_file', {'path': '../escape.txt'})
+        self.assertEqual(escaped['error'], 'FORBIDDEN')
+        self.assertFalse(escaped['retryable'])
+        absolute = str(Path(self.tmp.name).resolve().parent / 'outside.txt')
+        self.assertEqual(validate_tool_scope('read_file', {'path': absolute})['error'], 'FORBIDDEN')
+        self.assertIsNone(validate_tool_scope('write_file', {'path': 123}))
+
+    def test_idempotency_key_is_deterministic_and_digest_ignores_metadata(self):
+        key1 = derive_idempotency_key('run_a', 'bash', 'call_1', {'command': 'echo hi'})
+        key2 = derive_idempotency_key('run_a', 'bash', 'call_1', {'command': 'echo hi', 'reason': 'x'})
+        key3 = derive_idempotency_key('run_b', 'bash', 'call_1', {'command': 'echo hi'})
+        key4 = derive_idempotency_key('run_a', 'write_file', 'call_1', {'command': 'echo hi'})
+        self.assertRegex(key1, IDEMPOTENCY_KEY_PATTERN)
+        self.assertEqual(key1, key2)
+        self.assertNotEqual(key1, key3)
+        self.assertNotEqual(key1, key4)
+        explicit1 = derive_idempotency_key('run_a', 'bash', 'call_1', {'idempotency_key': 'job_1', 'command': 'a'})
+        explicit2 = derive_idempotency_key('run_b', 'bash', 'call_9', {'idempotency_key': 'job_1', 'command': 'b'})
+        self.assertEqual(explicit1, explicit2)
+        self.assertRegex(explicit1, IDEMPOTENCY_KEY_PATTERN)
+        digest1 = args_digest('write_file', {'path': 'a.txt', 'content': 'x', 'reason': 'one', 'idempotency_key': 'job_1'})
+        digest2 = args_digest('write_file', {'path': 'a.txt', 'content': 'x', 'reason': 'two'})
+        digest3 = args_digest('write_file', {'path': 'a.txt', 'content': 'y'})
+        self.assertEqual(digest1, digest2)
+        self.assertNotEqual(digest2, digest3)
+
+    def test_summarize_params_and_approval_request(self):
+        write_summary = summarize_params('write_file', {'path': 'a.txt', 'content': 'hello', 'reason': 'r'})
+        self.assertEqual(write_summary, {'path': 'a.txt', 'content_chars': 5})
+        long_command = 'x' * 500
+        bash_summary = summarize_params('bash', {'command': long_command})
+        self.assertEqual(len(bash_summary['command']), 400)
+        self.assertEqual(bash_summary['timeout_sec'], 10)
+        request = build_approval_request(
+            'appr_0123456789ab',
+            step=2,
+            call_id='c2',
+            tool='write_file',
+            args={'path': 'a.txt', 'content': 'hello', 'reason': 'r'},
+            reason='写文件',
+            timeout_seconds=45,
+        )
+        self.assertEqual(request['approval_id'], 'appr_0123456789ab')
+        self.assertEqual(request['tool'], 'write_file')
+        self.assertEqual(request['timeout_seconds'], 45)
+        self.assertEqual(request['params_summary']['content_chars'], 5)
+        self.assertEqual(len(request['args_digest']), 16)
+
+    def test_invoke_approver_decisions_exceptions_and_timeout(self):
+        request = {'approval_id': 'appr_0123456789ab'}
+        self.assertEqual(invoke_approver(lambda req: 'allow_once', request, 1)[:2], ('allow_once', 'user'))
+        self.assertEqual(invoke_approver(lambda req: 'yes', request, 1)[:2], ('deny', 'invalid_decision'))
+
+        def broken(req):
+            raise RuntimeError('boom')
+
+        self.assertEqual(invoke_approver(broken, request, 1)[:2], ('deny', 'approver_error'))
+
+        def slow(req):
+            time.sleep(0.3)
+            return 'allow_once'
+
+        decision, source, latency_ms = invoke_approver(slow, request, 0.05)
+        self.assertEqual((decision, source), ('timeout', 'timeout'))
+        self.assertGreaterEqual(latency_ms, 30)
+
+    def test_governor_modes_fail_closed_and_session_grant(self):
+        request = {'approval_id': 'appr_0123456789ab', 'tool': 'write_file'}
+        auto = ApprovalGovernor(mode='auto', timeout_seconds=5).authorize(request)
+        self.assertTrue(auto['allowed'])
+        self.assertEqual(auto['source'], 'policy_auto')
+        denied = ApprovalGovernor(mode='deny', timeout_seconds=5).authorize(request)
+        self.assertFalse(denied['allowed'])
+        self.assertEqual(denied['error_code'], 'APPROVAL_DENIED')
+        no_channel = ApprovalGovernor(mode='ask', approver=None, timeout_seconds=5).authorize(request)
+        self.assertFalse(no_channel['allowed'])
+        self.assertEqual(no_channel['error_code'], 'APPROVAL_REQUIRED')
+        self.assertEqual(no_channel['source'], 'no_approver')
+        decisions = iter(['allow_once', 'allow_session', 'deny'])
+        calls = []
+
+        def approver(req):
+            calls.append(req)
+            return next(decisions)
+
+        governor = ApprovalGovernor(mode='ask', approver=approver, timeout_seconds=5)
+        first = governor.authorize(request)
+        self.assertTrue(first['allowed'])
+        self.assertEqual(first['decision'], 'allow_once')
+        self.assertEqual(first['source'], 'user')
+        second = governor.authorize(request)
+        self.assertTrue(second['allowed'])
+        self.assertEqual(second['decision'], 'allow_session')
+        third = governor.authorize(request)
+        self.assertTrue(third['allowed'])
+        self.assertEqual(third['decision'], 'allow_session')
+        self.assertEqual(third['source'], 'session_grant')
+        self.assertEqual(len(calls), 2)
+        other_tool = governor.authorize({'tool': 'bash'})
+        self.assertFalse(other_tool['allowed'])
+        self.assertEqual(other_tool['error_code'], 'APPROVAL_DENIED')
+
+    def test_artifact_store_approval_and_idempotency_tables(self):
+        store = self.store()
+        approval_id = store.new_approval_id()
+        self.assertRegex(approval_id, APPROVAL_ID_PATTERN)
+        self.assertIsNone(store.get_approval(approval_id))
+        store.save_approval(
+            approval_id,
+            step=1,
+            call_id='c1',
+            tool='write_file',
+            args={'path': 'a.txt', 'content': 'x'},
+            decision='allow_once',
+            decision_source='user',
+            status='allowed',
+            latency_ms=12,
+        )
+        saved = store.get_approval(approval_id)
+        self.assertEqual(saved['tool'], 'write_file')
+        self.assertEqual(saved['decision'], 'allow_once')
+        self.assertEqual(saved['status'], 'allowed')
+        self.assertEqual(saved['args']['content'], 'x')
+        self.assertIsNone(store.get_approval('appr_bad'))
+        with self.assertRaises(ValueError):
+            store.save_approval('bad', step=1, call_id='c1', tool='write_file', args={}, decision='allow_once', decision_source='user', status='allowed')
+        key = derive_idempotency_key('run_a', 'write_file', 'c1', {'idempotency_key': 'job_1'})
+        self.assertRegex(key, IDEMPOTENCY_KEY_PATTERN)
+        self.assertIsNone(store.get_idempotency(key))
+        store.save_idempotency(
+            key,
+            run_id='run_a',
+            step=1,
+            call_id='c1',
+            tool='write_file',
+            args_digest=args_digest('write_file', {'path': 'a.txt', 'content': 'x'}),
+            status='ok',
+            result_id='res_0123456789ab',
+            result={'path': 'a.txt', 'bytes_written': 1},
+        )
+        row = store.get_idempotency(key)
+        self.assertEqual(row['tool'], 'write_file')
+        self.assertEqual(row['result']['path'], 'a.txt')
+        self.assertEqual(row['replay_count'], 0)
+        self.assertEqual(store.record_idempotency_replay(key), 1)
+        self.assertEqual(store.record_idempotency_replay(key), 2)
+        self.assertIsNone(store.get_idempotency('idem_bad'))
+        with self.assertRaises(ValueError):
+            store.save_idempotency('bad', run_id='r', step=1, call_id='c', tool='write_file', args_digest='d', status='ok', result_id='r', result={})
+
+
+class LoopGovernanceTests(GovernanceEnvTestCase):
+    def _run(self, decisions, store=None, **kwargs):
+        return run(
+            '治理任务',
+            ScriptedModel(decisions),
+            artifact_store=store or self.store(),
+            **kwargs,
+        )
+
+    def test_default_ask_without_approver_fails_closed(self):
+        state = self._run([
+            tool('write_file', {'path': 'a.txt', 'content': 'x'}, 'c1'),
+            tool('bash', {'command': 'echo hi> b.txt'}, 'c2'),
+            {'type': 'final', 'answer': '完成'},
+        ])
+        self.assertEqual(state.status, 'done')
+        ctx = events_of(state, 'context')[0]['context']
+        self.assertEqual(ctx['approval_policy']['mode'], 'ask')
+        self.assertEqual(ctx['approval_policy']['default_decision'], 'deny')
+        self.assertEqual(set(ctx['tool_policies']), {'read_file', 'write_file', 'list_dir', 'bash', 'read_tool_result'})
+        self.assertRegex(ctx['run_id'], r'^run_[0-9a-f]{12}$')
+        approvals = events_of(state, 'approval')
+        self.assertEqual(len(approvals), 2)
+        for event in approvals:
+            self.assertEqual(event['status'], 'denied')
+            self.assertFalse(event['allowed'])
+            self.assertEqual(event['decision_source'], 'no_approver')
+            self.assertEqual(event['error_code'], 'APPROVAL_REQUIRED')
+            self.assertRegex(event['approval_id'], APPROVAL_ID_PATTERN)
+            self.assertTrue(event['params_summary'])
+        tools = events_of(state, 'tool')
+        self.assertEqual(len(tools), 2)
+        for index, event in enumerate(tools):
+            self.assertEqual(event['status'], 'rejected')
+            self.assertEqual(event['result']['error'], 'APPROVAL_REQUIRED')
+            self.assertFalse(event['result']['retryable'])
+            self.assertEqual(event['approval']['approval_id'], approvals[index]['approval_id'])
+        self.assertFalse(Path(self.tmp.name, 'a.txt').exists())
+        self.assertFalse(Path(self.tmp.name, 'b.txt').exists())
+
+    def test_allow_once_then_session_grant_reuses_permission(self):
+        seen = []
+
+        def approver(request):
+            seen.append(request)
+            return 'allow_once' if len(seen) == 1 else 'allow_session'
+
+        store = self.store()
+        state = self._run([
+            tool('write_file', {'path': 'a.txt', 'content': 'A'}, 'c1'),
+            tool('write_file', {'path': 'b.txt', 'content': 'B'}, 'c2'),
+            tool('write_file', {'path': 'c.txt', 'content': 'C'}, 'c3'),
+            {'type': 'final', 'answer': '写好了'},
+        ], store=store, approver=approver, run_id='run_governor_test')
+        self.assertEqual(state.status, 'done')
+        self.assertEqual(len(seen), 2)
+        approvals = events_of(state, 'approval')
+        self.assertEqual(len(approvals), 3)
+        self.assertEqual([e['decision'] for e in approvals], ['allow_once', 'allow_session', 'allow_session'])
+        self.assertEqual([e['decision_source'] for e in approvals], ['user', 'user', 'session_grant'])
+        self.assertTrue(all(e['allowed'] for e in approvals))
+        for event in approvals:
+            row = store.get_approval(event['approval_id'])
+            self.assertEqual(row['status'], 'allowed')
+            self.assertEqual(row['decision_source'], event['decision_source'])
+        self.assertEqual(Path(self.tmp.name, 'a.txt').read_text(encoding='utf-8'), 'A')
+        self.assertEqual(Path(self.tmp.name, 'b.txt').read_text(encoding='utf-8'), 'B')
+        self.assertEqual(Path(self.tmp.name, 'c.txt').read_text(encoding='utf-8'), 'C')
+        tools = events_of(state, 'tool')
+        self.assertEqual([e['approval']['decision_source'] for e in tools], ['user', 'user', 'session_grant'])
+
+    def test_denied_tool_has_no_side_effect_and_loop_continues(self):
+        store = self.store()
+        state = self._run([
+            tool('write_file', {'path': 'denied.txt', 'content': 'nope'}, 'c1'),
+            tool('list_dir', {'path': '.'}, 'c2'),
+            {'type': 'final', 'answer': '继续完成'},
+        ], store=store, approver=lambda request: 'deny')
+        self.assertEqual(state.status, 'done')
+        self.assertFalse(Path(self.tmp.name, 'denied.txt').exists())
+        tools = events_of(state, 'tool')
+        self.assertEqual(len(tools), 2)
+        self.assertEqual(tools[0]['status'], 'rejected')
+        self.assertEqual(tools[0]['result']['error'], 'APPROVAL_DENIED')
+        self.assertEqual(tools[1]['status'], 'ok')
+        approvals = events_of(state, 'approval')
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(approvals[0]['status'], 'denied')
+        self.assertEqual(approvals[0]['error_code'], 'APPROVAL_DENIED')
+        self.assertEqual(store.get_approval(approvals[0]['approval_id'])['decision'], 'deny')
+
+    def test_auto_and_deny_approval_modes(self):
+        auto_state = self._run([
+            tool('bash', {'command': 'echo auto>auto.txt'}, 'c1'),
+            {'type': 'final', 'answer': '自动完成'},
+        ], approval_mode='auto')
+        self.assertEqual(auto_state.status, 'done')
+        auto_approval = events_of(auto_state, 'approval')[0]
+        self.assertTrue(auto_approval['allowed'])
+        self.assertEqual(auto_approval['decision_source'], 'policy_auto')
+        auto_file = Path(self.tmp.name, 'auto.txt')
+        self.assertTrue(auto_file.exists())
+        self.assertEqual(auto_file.read_text(encoding='utf-8').strip(), 'auto')
+
+        deny_state = self._run([
+            tool('write_file', {'path': 'deny.txt', 'content': 'x'}, 'c1'),
+            {'type': 'final', 'answer': '被拒绝'},
+        ], approval_mode='deny')
+        self.assertEqual(deny_state.status, 'done')
+        self.assertFalse(Path(self.tmp.name, 'deny.txt').exists())
+        deny_approval = events_of(deny_state, 'approval')[0]
+        self.assertFalse(deny_approval['allowed'])
+        self.assertEqual(deny_approval['decision_source'], 'policy_deny')
+        self.assertEqual(events_of(deny_state, 'tool')[0]['result']['error'], 'APPROVAL_DENIED')
+
+    def test_scope_is_checked_before_approval(self):
+        seen = []
+
+        def approver(request):
+            seen.append(request)
+            return 'allow_once'
+
+        escaped_name = 'scope_escape_' + str(os.getpid()) + '_' + str(time.time_ns()) + '.txt'
+        escaped_path = Path(self.tmp.name).resolve().parent / escaped_name
+        state = self._run([
+            tool('write_file', {'path': '../' + escaped_name, 'content': 'escape'}, 'c1'),
+            tool('write_file', {'path': 'ok.txt', 'content': 'ok'}, 'c2'),
+            {'type': 'final', 'answer': '完成'},
+        ], approver=approver)
+        self.assertFalse(escaped_path.exists())
+        self.assertTrue(Path(self.tmp.name, 'ok.txt').exists())
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]['params_summary']['path'], 'ok.txt')
+        tools = events_of(state, 'tool')
+        self.assertEqual(tools[0]['status'], 'error')
+        self.assertEqual(tools[0]['result']['error'], 'FORBIDDEN')
+        self.assertNotIn('approval', tools[0])
+        self.assertEqual(len(events_of(state, 'approval')), 1)
+
+    def test_idempotency_replays_bash_and_write_without_duplicate_side_effects(self):
+        store = self.store()
+        state = self._run([
+            tool('bash', {'command': 'echo x>>counter.txt', 'idempotency_key': 'job-bash-1'}, 'c1'),
+            tool('bash', {'command': 'echo x>>counter.txt', 'idempotency_key': 'job-bash-1'}, 'c2'),
+            tool('write_file', {'path': 'out.txt', 'content': 'hello', 'idempotency_key': 'job-write-1'}, 'c3'),
+            tool('write_file', {'path': 'out.txt', 'content': 'hello', 'idempotency_key': 'job-write-1'}, 'c4'),
+            {'type': 'final', 'answer': '完成'},
+        ], store=store, approval_mode='auto', run_id='run_replay_test')
+        self.assertEqual(state.status, 'done')
+        self.assertEqual(Path(self.tmp.name, 'counter.txt').read_text(encoding='utf-8').strip(), 'x')
+        self.assertEqual(Path(self.tmp.name, 'out.txt').read_text(encoding='utf-8'), 'hello')
+        tools = events_of(state, 'tool')
+        self.assertEqual(len(tools), 4)
+        self.assertFalse(tools[0]['result'].get('replayed', False))
+        self.assertTrue(tools[1]['result']['replayed'])
+        self.assertEqual(tools[1]['result']['original_result_id'], tools[0]['result_id'])
+        self.assertTrue(tools[1]['idempotency']['replayed'])
+        self.assertEqual(tools[1]['idempotency']['replay_count'], 1)
+        self.assertTrue(tools[3]['result']['replayed'])
+        self.assertEqual(tools[3]['result']['original_result_id'], tools[2]['result_id'])
+        self.assertEqual(len(events_of(state, 'approval')), 2)
+        bash_key = derive_idempotency_key('run_replay_test', 'bash', 'c1', {'idempotency_key': 'job-bash-1'})
+        write_key = derive_idempotency_key('run_replay_test', 'write_file', 'c3', {'idempotency_key': 'job-write-1'})
+        self.assertEqual(store.get_idempotency(bash_key)['replay_count'], 1)
+        self.assertEqual(store.get_idempotency(write_key)['replay_count'], 1)
+
+    def test_idempotency_conflict_rejects_changed_arguments(self):
+        store = self.store()
+        state = self._run([
+            tool('write_file', {'path': 'conflict.txt', 'content': 'one', 'idempotency_key': 'job-conflict'}, 'c1'),
+            tool('write_file', {'path': 'conflict.txt', 'content': 'two', 'idempotency_key': 'job-conflict'}, 'c2'),
+            {'type': 'final', 'answer': '完成'},
+        ], store=store, approval_mode='auto', run_id='run_conflict_test')
+        self.assertEqual(state.status, 'done')
+        self.assertEqual(Path(self.tmp.name, 'conflict.txt').read_text(encoding='utf-8'), 'one')
+        tools = events_of(state, 'tool')
+        self.assertEqual(len(tools), 2)
+        self.assertEqual(tools[1]['status'], 'error')
+        self.assertEqual(tools[1]['result']['error'], 'IDEMPOTENCY_CONFLICT')
+        self.assertFalse(tools[1]['result']['retryable'])
+        self.assertTrue(tools[1]['idempotency']['conflict'])
+        self.assertEqual(len(events_of(state, 'approval')), 1)
+
+    def test_loop_approval_timeout_rejects_and_writes_nothing(self):
+        started = time.perf_counter()
+        state = self._run([
+            tool('write_file', {'path': 'timeout.txt', 'content': 'x'}, 'c1'),
+            {'type': 'final', 'answer': '超时完成'},
+        ], approver=lambda request: (time.sleep(1.2), 'allow_once')[1], approval_timeout_seconds=1)
+        elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 1.8)
+        self.assertEqual(state.status, 'done')
+        self.assertFalse(Path(self.tmp.name, 'timeout.txt').exists())
+        approval = events_of(state, 'approval')[0]
+        self.assertEqual(approval['decision_source'], 'timeout')
+        self.assertEqual(approval['error_code'], 'APPROVAL_TIMEOUT')
+        tool_event = events_of(state, 'tool')[0]
+        self.assertEqual(tool_event['result']['error'], 'APPROVAL_TIMEOUT')
+        self.assertEqual(tool_event['status'], 'rejected')
+
+    def test_trace_contains_approval_event_and_tool_link(self):
+        trace_path = Path(self.tmp.name, 'trace.jsonl')
+        store = self.store()
+        state = self._run([
+            tool('write_file', {'path': 'traced.txt', 'content': 'trace'}, 'c1'),
+            {'type': 'final', 'answer': '完成'},
+        ], store=store, approver=lambda request: 'allow_once', trace_path=trace_path)
+        self.assertEqual(state.status, 'done')
+        events = [json.loads(line) for line in trace_path.read_text(encoding='utf-8').splitlines() if line.strip()]
+        by_type = {}
+        for event in events:
+            by_type.setdefault(event['type'], []).append(event)
+        self.assertEqual(by_type['context'][0]['context']['approval_policy']['mode'], 'ask')
+        self.assertEqual(len(by_type['approval']), 1)
+        approval = by_type['approval'][0]
+        tool_event = by_type['tool'][0]
+        self.assertRegex(approval['approval_id'], APPROVAL_ID_PATTERN)
+        self.assertEqual(approval['status'], 'allowed')
+        self.assertEqual(approval['tool'], 'write_file')
+        self.assertEqual(approval['params_summary']['path'], 'traced.txt')
+        self.assertEqual(approval['params_summary']['content_chars'], 5)
+        self.assertEqual(tool_event['approval']['approval_id'], approval['approval_id'])
+        self.assertEqual(store.get_approval(approval['approval_id'])['status'], 'allowed')
+
+
+class WebApprovalTests(GovernanceEnvTestCase):
+    def setUp(self):
+        super().setUp()
+        self.plans = []
+        self.server = make_server('127.0.0.1', 0, model_factory=self._factory, write_trace=False)
+        self.base = 'http://127.0.0.1:' + str(self.server.server_address[1])
+        self.server_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.server_thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.server_thread.join(timeout=3)
+        super().tearDown()
+
+    def _factory(self, cfg):
+        return ScriptedModel(self.plans.pop(0))
+
+    def _request(self, path, payload=None):
+        data = None if payload is None else json.dumps(payload).encode('utf-8')
+        headers = {'Content-Type': 'application/json'} if data is not None else {}
+        req = urllib.request.Request(self.base + path, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as res:
+                return res.status, res.headers.get('Content-Type', ''), res.read().decode('utf-8')
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.headers.get('Content-Type', ''), exc.read().decode('utf-8')
+
+    def _start_chat(self, payload):
+        result = {}
+
+        def worker():
+            try:
+                result['response'] = self._request('/api/chat', payload)
+            except BaseException as exc:
+                result['error'] = exc
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        return thread, result
+
+    def _wait_pending(self, expected=1, timeout=5):
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            try:
+                status, _, body = self._request('/api/approvals')
+                data = json.loads(body)
+                last = data
+                if status == 200 and len(data.get('pending', [])) >= expected:
+                    return data['pending']
+            except Exception as exc:
+                last = str(exc)
+            time.sleep(0.03)
+        self.fail('等待待审批请求超时：' + repr(last))
+
+    def _finish_chat(self, thread, result):
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive(), '聊天请求未结束')
+        self.assertNotIn('error', result)
+        return result['response']
+
+    def test_config_exposes_approval_policy(self):
+        status, content_type, body = self._request('/api/config')
+        self.assertEqual(status, 200)
+        self.assertIn('application/json', content_type)
+        data = json.loads(body)
+        self.assertEqual(data['approval_mode'], 'ask')
+        self.assertEqual(data['approval_modes'], ['ask', 'auto', 'deny'])
+        self.assertEqual(data['approval_timeout_seconds'], 300)
+
+    def test_web_allow_session_end_to_end_and_duplicate_decision(self):
+        self.plans.append([
+            tool('write_file', {'path': 'web_a.txt', 'content': 'A'}, 'c1'),
+            tool('write_file', {'path': 'web_b.txt', 'content': 'B'}, 'c2'),
+            {'type': 'final', 'answer': '网页写入完成'},
+        ])
+        thread, result = self._start_chat({'message': '网页写两个文件', 'history': []})
+        pending = self._wait_pending(1)
+        self.assertEqual(len(pending), 1)
+        request = pending[0]
+        self.assertEqual(request['tool'], 'write_file')
+        self.assertEqual(request['params_summary']['path'], 'web_a.txt')
+        self.assertEqual(request['params_summary']['content_chars'], 1)
+        self.assertRegex(request['approval_id'], APPROVAL_ID_PATTERN)
+        status, _, body = self._request('/api/approvals/' + request['approval_id'], {'decision': 'allow_session'})
+        self.assertEqual(status, 200)
+        decision = json.loads(body)
+        self.assertTrue(decision['ok'])
+        self.assertEqual(decision['decision'], 'allow_session')
+        status, _, body = self._finish_chat(thread, result)
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data['status'], 'done')
+        self.assertEqual(data['answer'], '网页写入完成')
+        self.assertEqual(data['approval_mode'], 'ask')
+        approvals = [e for e in data['events'] if e.get('type') == 'approval']
+        self.assertEqual(len(approvals), 2)
+        self.assertEqual([e['decision_source'] for e in approvals], ['user', 'session_grant'])
+        self.assertTrue(all(e['allowed'] for e in approvals))
+        self.assertEqual(Path(self.tmp.name, 'web_a.txt').read_text(encoding='utf-8'), 'A')
+        self.assertEqual(Path(self.tmp.name, 'web_b.txt').read_text(encoding='utf-8'), 'B')
+        status, _, body = self._request('/api/approvals/' + request['approval_id'], {'decision': 'deny'})
+        self.assertEqual(status, 200)
+        duplicate = json.loads(body)
+        self.assertTrue(duplicate['idempotent_replay'])
+        self.assertEqual(duplicate['decision'], 'allow_session')
+        status, _, body = self._request('/api/approvals')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['pending'], [])
+
+    def test_web_deny_rejects_bash_without_side_effect(self):
+        self.plans.append([
+            tool('bash', {'command': 'echo denied>web_denied.txt'}, 'c1'),
+            {'type': 'final', 'answer': '网页拒绝完成'},
+        ])
+        thread, result = self._start_chat({'message': '网页执行命令', 'history': []})
+        pending = self._wait_pending(1)
+        approval_id = pending[0]['approval_id']
+        self.assertEqual(pending[0]['tool'], 'bash')
+        status, _, body = self._request('/api/approvals/' + approval_id, {'decision': 'maybe'})
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)['error'], 'INVALID_DECISION')
+        status, _, body = self._request('/api/approvals/' + approval_id, {'decision': 'deny'})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['decision'], 'deny')
+        status, _, body = self._finish_chat(thread, result)
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data['status'], 'done')
+        self.assertFalse(Path(self.tmp.name, 'web_denied.txt').exists())
+        approval = [e for e in data['events'] if e.get('type') == 'approval'][0]
+        self.assertFalse(approval['allowed'])
+        self.assertEqual(approval['decision_source'], 'user')
+        self.assertEqual(approval['error_code'], 'APPROVAL_DENIED')
+        tool_event = [e for e in data['events'] if e.get('type') == 'tool'][0]
+        self.assertEqual(tool_event['status'], 'rejected')
+        self.assertEqual(tool_event['result']['error'], 'APPROVAL_DENIED')
+
+    def test_approval_api_errors_and_empty_pending(self):
+        status, _, body = self._request('/api/approvals')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {'pending': []})
+        status, _, body = self._request('/api/approvals/appr_bad', {'decision': 'allow_once'})
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)['error'], 'INVALID_APPROVAL_ID')
+        status, _, body = self._request('/api/approvals/appr_000000000000', {'decision': 'allow_once'})
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body)['error'], 'NOT_FOUND')
+
+
+class CliApproverTests(unittest.TestCase):
+    def _approve(self, answer):
+        request = {
+            'tool': 'write_file',
+            'params_summary': {'path': 'cli.txt', 'content_chars': 5},
+            'reason': 'CLI 测试',
+        }
+        with mock.patch('builtins.input', return_value=answer) as mocked_input, \
+                mock.patch('builtins.print') as mocked_print:
+            decision = _cli_approver(request)
+        return decision, mocked_input.call_args_list, mocked_print.call_args_list
+
+    def test_cli_yes_always_and_default_deny(self):
+        for answer, expected in (
+            ('y', 'allow_once'),
+            ('Y', 'allow_once'),
+            ('yes', 'allow_once'),
+            ('a', 'allow_session'),
+            ('always', 'allow_session'),
+            ('n', 'deny'),
+            ('', 'deny'),
+            ('other', 'deny'),
+        ):
+            with self.subTest(answer=answer):
+                decision, input_calls, print_calls = self._approve(answer)
+                self.assertEqual(decision, expected)
+                self.assertEqual(len(input_calls), 1)
+                printed = '\n'.join(str(call.args[0]) for call in print_calls if call.args)
+                self.assertIn('[审批]', printed)
+                self.assertIn('write_file', printed)
+                self.assertIn('cli.txt', printed)
+
+    def test_cli_eof_and_keyboard_interrupt_deny(self):
+        request = {'tool': 'bash', 'params_summary': {'command': 'echo hi', 'timeout_sec': 10}}
+        for exc in (EOFError, KeyboardInterrupt):
+            with self.subTest(exc=exc.__name__):
+                with mock.patch('builtins.input', side_effect=exc), mock.patch('builtins.print'):
+                    self.assertEqual(_cli_approver(request), 'deny')
+
+
+if __name__ == '__main__':
+    unittest.main()

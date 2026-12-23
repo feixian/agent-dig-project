@@ -112,7 +112,7 @@ def read_file(path: str, start_line: int = 1, end_line: int | None = None, reaso
     return result
 
 
-def write_file(path: str, content: str, reason: str = '') -> dict:
+def write_file(path: str, content: str, reason: str = '', idempotency_key: str | None = None) -> dict:
     target = _resolve(path)
     if target is None:
         return _forbidden(path)
@@ -157,7 +157,7 @@ def _clip_output(text: str) -> tuple:
     return clipped, True
 
 
-def bash(command: str, timeout_sec: int = DEFAULT_BASH_TIMEOUT, reason: str = '') -> dict:
+def bash(command: str, timeout_sec: int = DEFAULT_BASH_TIMEOUT, reason: str = '', idempotency_key: str | None = None) -> dict:
     try:
         timeout = int(timeout_sec)
     except (TypeError, ValueError):

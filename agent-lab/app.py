@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,33 @@ if str(HERE) not in sys.path:
 from agentlab import config
 from agentlab.llm.openai_compat import ModelError, OpenAIModel
 from agentlab.loop import run
+
+
+def _cli_approver(request):
+    params = request.get('params_summary') or {}
+    tool = request.get('tool') or '?'
+    lines = ['', '[审批] 工具 ' + str(tool) + ' 请求执行']
+    if tool == 'bash':
+        lines.append('  命令：' + str(params.get('command', '')))
+        lines.append('  超时：' + str(params.get('timeout_sec', 10)) + 's')
+    elif tool == 'write_file':
+        lines.append('  路径：' + str(params.get('path')))
+        lines.append('  内容长度：' + str(params.get('content_chars')) + ' 字符')
+    else:
+        lines.append('  参数：' + json.dumps(params, ensure_ascii=False))
+    if request.get('reason'):
+        lines.append('  理由：' + str(request.get('reason')))
+    print('\n'.join(lines))
+    try:
+        answer = input('  允许一次[y] / 本会话始终允许[a] / 拒绝[N] > ').strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print('')
+        return 'deny'
+    if answer in ('y', 'yes'):
+        return 'allow_once'
+    if answer in ('a', 'all', 'always'):
+        return 'allow_session'
+    return 'deny'
 
 
 def _trace_path(cfg) -> Path:
@@ -37,7 +65,7 @@ def main() -> None:
     if args:
         task = ' '.join(args)
         try:
-            state = run(task, model, max_steps=cfg.max_steps, verbose=True, trace_path=_trace_path(cfg))
+            state = run(task, model, max_steps=cfg.max_steps, verbose=True, trace_path=_trace_path(cfg), approver=_cli_approver)
         except ModelError as exc:
             print('模型调用失败：' + str(exc))
             return
@@ -62,7 +90,7 @@ def main() -> None:
             print('历史已清空')
             continue
         try:
-            state = run(line, model, max_steps=cfg.max_steps, verbose=True, trace_path=_trace_path(cfg), history=history)
+            state = run(line, model, max_steps=cfg.max_steps, verbose=True, trace_path=_trace_path(cfg), history=history, approver=_cli_approver)
         except ModelError as exc:
             print('模型调用失败：' + str(exc))
             continue

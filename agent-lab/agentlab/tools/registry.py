@@ -38,6 +38,7 @@ TOOLS = [
                 'properties': {
                     'path': {'type': 'string', 'description': '相对工作区的文件路径'},
                     'content': {'type': 'string', 'description': '要写入的完整文本'},
+                    'idempotency_key': {'type': 'string', 'pattern': '^[A-Za-z0-9._:-]{1,64}$', 'description': '可选：本次写调用的幂等键；同一键重复提交不会再次执行副作用'},
                     'reason': REASON_PROPERTY,
                 },
                 'required': ['path', 'content', 'reason'],
@@ -71,6 +72,7 @@ TOOLS = [
                 'properties': {
                     'command': {'type': 'string', 'description': '要执行的命令'},
                     'timeout_sec': {'type': 'integer', 'minimum': 1, 'maximum': 20, 'description': '超时秒数，默认 10，最大 20'},
+                    'idempotency_key': {'type': 'string', 'pattern': '^[A-Za-z0-9._:-]{1,64}$', 'description': '可选：本次执行调用的幂等键；同一键重复提交不会再次执行副作用'},
                     'reason': REASON_PROPERTY,
                 },
                 'required': ['command', 'reason'],

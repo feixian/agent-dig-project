@@ -39,6 +39,11 @@ MAX_L2B_KEEP_RECENT_TURNS = 50
 DEFAULT_SUMMARY_TIMEOUT_SECONDS = 30
 MIN_SUMMARY_TIMEOUT_SECONDS = 1
 MAX_SUMMARY_TIMEOUT_SECONDS = 300
+DEFAULT_APPROVAL_MODE = 'ask'
+APPROVAL_MODES = ('ask', 'auto', 'deny')
+DEFAULT_APPROVAL_TIMEOUT_SECONDS = 300
+MIN_APPROVAL_TIMEOUT_SECONDS = 1
+MAX_APPROVAL_TIMEOUT_SECONDS = 3600
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -65,6 +70,8 @@ class Config:
     reserved_output_tokens: int
     l2b_keep_recent_turns: int
     summary_timeout_seconds: int
+    approval_mode: str
+    approval_timeout_seconds: int
 
 
 def workspace_dir() -> Path:
@@ -176,6 +183,29 @@ def summary_timeout_seconds() -> int:
     )
 
 
+def approval_mode() -> str:
+    raw = (os.environ.get('APPROVAL_MODE') or DEFAULT_APPROVAL_MODE).strip().lower()
+    return raw if raw in APPROVAL_MODES else DEFAULT_APPROVAL_MODE
+
+
+def approval_timeout_seconds() -> int:
+    return _env_int(
+        'APPROVAL_TIMEOUT_SECONDS',
+        DEFAULT_APPROVAL_TIMEOUT_SECONDS,
+        MIN_APPROVAL_TIMEOUT_SECONDS,
+        MAX_APPROVAL_TIMEOUT_SECONDS,
+    )
+
+
+def approval_policy() -> dict:
+    return {
+        'mode': approval_mode(),
+        'timeout_seconds': approval_timeout_seconds(),
+        'default_decision': 'deny',
+        'session_grant_scope': 'run',
+    }
+
+
 def context_policy() -> dict:
     return {
         'keep_recent_tool_results': keep_recent_tool_results(),
@@ -222,5 +252,7 @@ def load_config() -> Config:
         reserved_output_tokens=reserved_output_tokens(),
         l2b_keep_recent_turns=l2b_keep_recent_turns(),
         summary_timeout_seconds=summary_timeout_seconds(),
+        approval_mode=approval_mode(),
+        approval_timeout_seconds=approval_timeout_seconds(),
     )
 

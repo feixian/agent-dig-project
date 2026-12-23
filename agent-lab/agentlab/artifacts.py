@@ -12,6 +12,8 @@ from pathlib import Path
 
 RESULT_ID_PATTERN = re.compile(r'^res_[0-9a-f]{12}$')
 SUMMARY_ID_PATTERN = re.compile(r'^sum_[0-9a-f]{12}$')
+APPROVAL_ID_PATTERN = re.compile(r'^appr_[0-9a-f]{12}$')
+IDEMPOTENCY_KEY_PATTERN = re.compile(r'^idem_[0-9a-f]{24}$')
 DEFAULT_READ_CHARS = 4096
 MAX_READ_SPAN = 8192
 
@@ -67,6 +69,40 @@ class ArtifactStore:
             )
             conn.execute(
                 '''
+                CREATE TABLE IF NOT EXISTS approvals (
+                  approval_id TEXT PRIMARY KEY,
+                  created_at TEXT NOT NULL,
+                  decided_at TEXT,
+                  step INTEGER,
+                  call_id TEXT,
+                  tool TEXT,
+                  args_json TEXT NOT NULL,
+                  decision TEXT,
+                  decision_source TEXT,
+                  status TEXT,
+                  latency_ms INTEGER
+                )
+                '''
+            )
+            conn.execute(
+                '''
+                CREATE TABLE IF NOT EXISTS idempotency (
+                  key TEXT PRIMARY KEY,
+                  created_at TEXT NOT NULL,
+                  run_id TEXT,
+                  step INTEGER,
+                  call_id TEXT,
+                  tool TEXT,
+                  args_digest TEXT NOT NULL,
+                  status TEXT,
+                  result_id TEXT,
+                  result_json TEXT NOT NULL,
+                  replay_count INTEGER NOT NULL DEFAULT 0
+                )
+                '''
+            )
+            conn.execute(
+                '''
                 CREATE TABLE IF NOT EXISTS summaries (
                   summary_id TEXT PRIMARY KEY,
                   created_at TEXT NOT NULL,
@@ -88,6 +124,9 @@ class ArtifactStore:
 
     def new_summary_id(self) -> str:
         return 'sum_' + uuid.uuid4().hex[:12]
+
+    def new_approval_id(self) -> str:
+        return 'appr_' + uuid.uuid4().hex[:12]
 
     def save_result(self, result_id: str, *, tool: str, step, call_id, status: str, args, content: str) -> None:
         if not isinstance(result_id, str) or not RESULT_ID_PATTERN.fullmatch(result_id):
@@ -251,3 +290,130 @@ class ArtifactStore:
         if truncated:
             result['next_start'] = actual_end
         return result
+
+    def save_approval(
+        self,
+        approval_id: str,
+        *,
+        step,
+        call_id,
+        tool: str,
+        args,
+        decision: str,
+        decision_source: str,
+        status: str,
+        latency_ms: int = 0,
+    ) -> None:
+        if not isinstance(approval_id, str) or not APPROVAL_ID_PATTERN.fullmatch(approval_id):
+            raise ValueError('approval_id 格式不合法')
+        now = _now()
+        args_json = json.dumps(args if args is not None else {}, ensure_ascii=False)
+        try:
+            latency = int(latency_ms or 0)
+        except (TypeError, ValueError):
+            latency = 0
+        with self._connection() as conn:
+            conn.execute(
+                '''
+                INSERT OR REPLACE INTO approvals
+                  (approval_id, created_at, decided_at, step, call_id, tool, args_json,
+                   decision, decision_source, status, latency_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''',
+                (approval_id, now, now, step, call_id, tool, args_json,
+                 decision, decision_source, status, latency),
+            )
+
+    def get_approval(self, approval_id: str) -> dict | None:
+        if not isinstance(approval_id, str) or not APPROVAL_ID_PATTERN.fullmatch(approval_id):
+            return None
+        with self._connection() as conn:
+            row = conn.execute(
+                'SELECT * FROM approvals WHERE approval_id = ?',
+                (approval_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            'approval_id': row['approval_id'],
+            'created_at': row['created_at'],
+            'decided_at': row['decided_at'],
+            'step': row['step'],
+            'call_id': row['call_id'],
+            'tool': row['tool'],
+            'args': json.loads(row['args_json']),
+            'decision': row['decision'],
+            'decision_source': row['decision_source'],
+            'status': row['status'],
+            'latency_ms': row['latency_ms'],
+        }
+
+    def get_idempotency(self, key: str) -> dict | None:
+        if not isinstance(key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):
+            return None
+        with self._connection() as conn:
+            row = conn.execute(
+                'SELECT * FROM idempotency WHERE key = ?',
+                (key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            'key': row['key'],
+            'created_at': row['created_at'],
+            'run_id': row['run_id'],
+            'step': row['step'],
+            'call_id': row['call_id'],
+            'tool': row['tool'],
+            'args_digest': row['args_digest'],
+            'status': row['status'],
+            'result_id': row['result_id'],
+            'result': json.loads(row['result_json']),
+            'replay_count': row['replay_count'],
+        }
+
+    def save_idempotency(
+        self,
+        key: str,
+        *,
+        run_id,
+        step,
+        call_id,
+        tool: str,
+        args_digest: str,
+        status: str,
+        result_id: str,
+        result: dict,
+    ) -> None:
+        if not isinstance(key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):
+            raise ValueError('idempotency key 格式不合法')
+        if not isinstance(args_digest, str) or not args_digest:
+            raise ValueError('args_digest 不能为空')
+        if not isinstance(result, dict):
+            raise TypeError('result 必须是字典')
+        result_json = json.dumps(result, ensure_ascii=False)
+        with self._connection() as conn:
+            conn.execute(
+                '''
+                INSERT OR IGNORE INTO idempotency
+                  (key, created_at, run_id, step, call_id, tool, args_digest,
+                   status, result_id, result_json, replay_count)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                ''',
+                (key, _now(), run_id, step, call_id, tool, args_digest,
+                 status, result_id, result_json),
+            )
+
+    def record_idempotency_replay(self, key: str) -> int:
+        if not isinstance(key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):
+            return 0
+        with self._connection() as conn:
+            conn.execute(
+                'UPDATE idempotency SET replay_count = replay_count + 1 WHERE key = ?',
+                (key,),
+            )
+            row = conn.execute(
+                'SELECT replay_count FROM idempotency WHERE key = ?',
+                (key,),
+            ).fetchone()
+        return int(row['replay_count']) if row is not None else 0

@@ -36,6 +36,18 @@ header.topbar { display:flex; align-items:center; justify-content:space-between;
 .trace-panel { border: 1px solid #dbe3f0; border-radius: 10px; background: #f8fafc; margin: 0 0 10px; overflow: hidden; }
 .trace-panel > summary { cursor: pointer; list-style: none; padding: 8px 10px; display: flex; align-items: center; gap: 8px; background: #f1f5fb; }
 .trace-panel > summary::-webkit-details-marker { display: none; }
+.approval-card { border: 1px solid #f59e0b; border-radius: 10px; background: #fffbeb; padding: 9px 11px; margin: 6px 0; display: flex; flex-direction: column; gap: 6px; }
+.approval-card.pending { box-shadow: 0 0 0 2px rgba(245,158,11,.15); }
+.approval-head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #92400e; flex-wrap: wrap; }
+.approval-params { background: #fff; border: 1px solid #fde68a; border-radius: 6px; padding: 6px 7px; font-size: 11.5px; color: #475569; white-space: pre-wrap; word-break: break-word; }
+.approval-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.approval-actions button { border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 7px; padding: 5px 9px; font-size: 12px; cursor: pointer; }
+.approval-actions button.allow { background: var(--ok); border-color: var(--ok); color: #fff; }
+.approval-actions button.session { background: var(--accent); border-color: var(--accent); color: #fff; }
+.approval-actions button.deny { color: var(--err); border-color: #fecaca; }
+.approval-actions button:disabled { opacity: .55; cursor: default; }
+.approval-note { font-size: 11.5px; color: #92400e; }
+.approval-tag { font-size: 10.5px; border-radius: 999px; padding: 1px 6px; background: #fef3c7; color: #92400e; }
 .trace-title { font-size: 12px; font-weight: 700; color: #334155; }
 .trace-body { padding: 8px 10px 10px; }
 .context-card { border: 1px solid var(--line); border-radius: 8px; background: #fff; margin-bottom: 8px; overflow: hidden; }
@@ -133,7 +145,7 @@ textarea:focus { border-color: var(--accent); }
 <body>
 <div class='app'>
   <header class='topbar'>
-    <div class='brand'>Agent Lab <span class='badge' id='modelBadge'>003 · 会话摘要与预算</span></div>
+    <div class='brand'>Agent Lab <span class='badge' id='modelBadge'>004 · 审批与治理</span></div>
     <div class='controls'>
       <label class='budget-label'>步数预算 <input id='budget' type='number' min='1' max='100' value='20'></label>
       <button id='resetBtn' class='reset'>清空对话</button>
@@ -142,7 +154,7 @@ textarea:focus { border-color: var(--accent); }
   <main id='chat' class='chat'>
     <div class='welcome' id='welcome'>
       <h1>你好，我是你的 Agent</h1>
-      <p>我可以读文件、列目录、写文件、执行命令，并按 result_id 回读被压缩的历史工具结果；长会话接近 token 阈值时会对旧轮次生成 L2b 摘要、保留最近轮次与原文指针。点开回复上方的“过程追踪”，可以看到输入组装、模型判断与最终决策、token 预算估算、L2a 类型化预览、L2b 摘要覆盖范围与失败降级原因。试试：</p>
+      <p>我可以读文件、列目录、写文件、执行命令，并按 result_id 回读被压缩的历史工具结果；长会话接近 token 阈值时会对旧轮次生成 L2b 摘要、保留最近轮次与原文指针；写文件与 bash 执行会按审批模式弹出审批卡片（允许一次 / 本会话始终允许 / 拒绝），同一次调用重复提交不会二次执行。点开回复上方的“过程追踪”，可以看到输入组装、模型判断与最终决策、token 预算估算、L2a 类型化预览、L2b 摘要覆盖范围、审批事件与幂等 replay 标记。试试：</p>
       <div class='chips'>
         <button class='chip'>看看 README.md 讲了什么</button>
         <button class='chip'>列一下当前目录</button>
@@ -168,6 +180,7 @@ textarea:focus { border-color: var(--accent); }
   const CONTINUE_PROMPT = '请继续完成刚才的任务。基于已经执行的操作和结果继续推进；如果信息已经足够，请直接给出最终回答。';
   let history = [];
   let busy = false;
+  let approvalTimer = null;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -614,6 +627,61 @@ textarea:focus { border-color: var(--accent); }
     return { box: stepBox, toolsWrap: toolsWrap };
   }
 
+  function approvalDecisionLabel(decision) {
+    const map = { allow_once: '允许一次', allow_session: '允许本会话', deny: '拒绝', auto: '自动放行', timeout: '超时拒绝' };
+    return map[decision] || String(decision || '未知');
+  }
+
+  function renderApprovalEvent(ev) {
+    const card = el('div', 'approval-card');
+    const head = el('div', 'approval-head');
+    head.append(el('span', 'tool-name', ev.tool || '?'), el('span', 'approval-tag', approvalDecisionLabel(ev.decision) + (ev.decision_source ? ' · ' + ev.decision_source : '')));
+    card.appendChild(head);
+    if (ev.params_summary) card.appendChild(el('div', 'approval-params', '审批参数：' + JSON.stringify(ev.params_summary)));
+    if (ev.reason) card.appendChild(el('div', 'call-reason', '理由：' + ev.reason));
+    card.appendChild(el('div', 'approval-note', 'approval_id: ' + (ev.approval_id || '-') + ' · 步骤 ' + (ev.step || 0) + ' · ' + (ev.allowed ? '已放行' : '已拒绝') + (ev.error_code ? ' · ' + ev.error_code : '')));
+    return card;
+  }
+
+  function renderApprovalCard(req) {
+    const card = el('div', 'approval-card pending');
+    const head = el('div', 'approval-head');
+    head.append(el('span', 'tool-name', req.tool || '?'), el('span', 'approval-tag', '待审批'));
+    card.appendChild(head);
+    card.appendChild(el('div', 'approval-params', '参数：' + JSON.stringify(req.params_summary || {}, null, 2)));
+    if (req.reason) card.appendChild(el('div', 'call-reason', '理由：' + req.reason));
+    const actions = el('div', 'approval-actions');
+    const note = el('div', 'approval-note', 'approval_id: ' + (req.approval_id || '-') + ' · 超时 ' + (req.timeout_seconds || '?') + 's 自动拒绝');
+    const finish = (text) => {
+      Array.from(actions.querySelectorAll('button')).forEach((btn) => { btn.disabled = true; });
+      card.classList.remove('pending');
+      note.textContent = text;
+      scrollToBottom();
+    };
+    const submit = async (decision, pendingText, okText) => {
+      finish(pendingText + '…');
+      try {
+        const res = await fetch('/api/approvals/' + encodeURIComponent(req.approval_id), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision: decision }),
+        });
+        let data = null;
+        try { data = await res.json(); } catch (e) { data = null; }
+        if (!res.ok || !data || data.error) throw new Error((data && data.error) || ('HTTP ' + res.status));
+        finish(okText);
+      } catch (err) {
+        finish('提交失败：' + (err && err.message ? err.message : String(err)));
+      }
+    };
+    const b1 = el('button', 'allow', '允许一次'); b1.type = 'button'; b1.addEventListener('click', () => submit('allow_once', '提交允许一次', '已允许本次执行'));
+    const b2 = el('button', 'session', '本会话始终允许'); b2.type = 'button'; b2.addEventListener('click', () => submit('allow_session', '提交会话允许', '本会话内已始终允许该工具'));
+    const b3 = el('button', 'deny', '拒绝'); b3.type = 'button'; b3.addEventListener('click', () => submit('deny', '提交拒绝', '已拒绝该工具调用'));
+    actions.append(b1, b2, b3);
+    card.append(actions, note);
+    return card;
+  }
+
   function renderProcess(data) {
     const events = Array.isArray(data.events) ? data.events : [];
     if (!events.length) return null;
@@ -664,6 +732,10 @@ textarea:focus { border-color: var(--accent); }
           policyParts.push('Token 预算：窗口 ' + cp.model_context_tokens + '；超过 ' + cp.context_trigger_tokens + '（比例 ' + cp.context_trigger_ratio + '）触发 L2b；输出预留 ' + cp.reserved_output_tokens + '；保留最近 ' + cp.l2b_keep_recent_turns + ' 轮；摘要超时 ' + cp.summary_timeout_seconds + 's，失败降级 L2a');
         }
       }
+      if (ctx.approval_policy) {
+        const ap = ctx.approval_policy;
+        policyParts.push('审批治理：模式 ' + ap.mode + '（ask 写/执行逐次审批，支持本会话始终允许；auto 显式自动放行；deny 只读拒绝）；等待超时 ' + ap.timeout_seconds + 's；无交互通道按拒绝处理（fail closed）');
+      }
       if (policyParts.length) body.appendChild(el('div', 'policy-note', policyParts.join('；')));
     }
 
@@ -675,6 +747,9 @@ textarea:focus { border-color: var(--accent); }
         currentTools = rendered.toolsWrap;
       } else if (ev.type === 'tool') {
         const card = renderToolEvent(ev);
+        if (currentTools) currentTools.appendChild(card); else body.appendChild(card);
+      } else if (ev.type === 'approval') {
+        const card = renderApprovalEvent(ev);
         if (currentTools) currentTools.appendChild(card); else body.appendChild(card);
       }
     });
@@ -742,6 +817,22 @@ textarea:focus { border-color: var(--accent); }
     addUser(message);
     const bubble = addAssistantShell();
     bubble.appendChild(el('div', 'meta', '运行中… 完成后会展示输入组装、模型决策、工具执行与回答'));
+    const seenApprovals = new Set();
+    const pollApprovals = async () => {
+      try {
+        const pRes = await fetch('/api/approvals');
+        if (!pRes.ok) return;
+        const pData = await pRes.json();
+        (pData.pending || []).forEach((item) => {
+          if (!item || !item.approval_id || seenApprovals.has(item.approval_id)) return;
+          seenApprovals.add(item.approval_id);
+          bubble.appendChild(renderApprovalCard(item));
+          scrollToBottom();
+        });
+      } catch (e) {}
+    };
+    pollApprovals();
+    approvalTimer = setInterval(pollApprovals, 400);
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
@@ -758,6 +849,7 @@ textarea:focus { border-color: var(--accent); }
     } catch (err) {
       renderError(bubble, err && err.message ? err.message : String(err));
     } finally {
+      if (approvalTimer) { clearInterval(approvalTimer); approvalTimer = null; }
       busy = false;
       sendBtn.disabled = false;
       input.focus();
@@ -794,7 +886,7 @@ textarea:focus { border-color: var(--accent); }
 
   fetch('/api/config').then(r => r.json()).then((cfg) => {
     if (cfg && cfg.max_steps && budgetInput) budgetInput.value = cfg.max_steps;
-    if (cfg && cfg.model && modelBadge) modelBadge.textContent = '003 · 会话摘要与预算 · ' + cfg.model;
+    if (cfg && cfg.model && modelBadge) modelBadge.textContent = '004 · 审批与治理 · ' + cfg.model;
   }).catch(() => {});
 
   input.focus();
