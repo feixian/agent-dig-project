@@ -7,8 +7,8 @@
 | 000 | 脏环骨架（walking skeleton） | done | — | — | — | 初版假模型骨架已被 001 取代并清理 |
 | 001 | 最小可用 Agent（真实大模型 + 工具 + 过程追踪 + 输出/上下文控制） | done | done | done | done（T1–T13 全 [x]） | 用户 2026-12-21 确认收口；CLI + 网页对话 + 过程追踪 + 可调预算/继续执行 + 可见决策链 + 工具输出上限 + 旧结果压缩；26 个离线测试通过 |
 | 002 | 上下文与工具结果治理（L1 完整化 + L2a 升级） | done | done | done | done（T1–T8 全 [x]） | SQLite artifact 落盘 + result_id + read_tool_result 分页回读 + 预算触发压缩 + 钉住最近错误/写入 + 类型感知预览 + 网页透明展示；38 个离线测试 + 真实模型/浏览器 E2E 通过 |
-| 003 | 会话级摘要与上下文窗口预算（L2b） | done | done | done | done（T1–T9 全 [x]） | 启发式 token 预算 + L2b 结构化摘要 + summaries 落盘/原文快照/缓存复用/降级 + 网页过程追踪；55 个离线测试 + 真实模型 4 轮 E2E（摘要 `sum_e4ff05ec7b06`，保留率 100%，`saved_tokens=1020`，`read_tool_result` 回读）+ 浏览器验证 0 错误 |
-| 004 | 审批与治理（工具权限声明 + 审批关卡 + 幂等键） | in_progress | approved | approved | 10/10（T1–T10 全 [x]） | 实现与验证完成（2026-12-23）：79 tests + 真实模型 CLI 编码闭环 + 真实浏览器审批闭环 0 错误；待用户验收后随阶段标 done；Q1–Q10 采用建议 |
+| 003 | 会话级摘要与上下文窗口预算（L2b） | done | done | done | done（T1–T9 全 [x]） | 启发式 token 预算 + L2b 结构化摘要 + summaries 落盘/原文快照/缓存复用/降级 + 网页过程追踪；55 个离线测试 + 真实模型 4 轮 E2E（摘要 `sum_e4ff05ec7b06`，保留率 100%，`saved_tokens=1020`，`read_tool_result` 回读）+ 浏览器验证 0 错误；2026-12-23 修复 Windows 反斜杠路径摘要校验误判并补 1 项回归测试 |
+| 004 | 审批与治理（工具权限声明 + 审批关卡 + 幂等键） | in_progress | approved | approved | 10/10（T1–T10 全 [x]） | 实现与验证完成（2026-12-23）：80 tests（004 原 79 项 + 003 Windows 路径回归 1 项）+ 真实模型 CLI 编码闭环 + 真实浏览器审批闭环 0 错误；待用户验收后随阶段标 done；Q1–Q10 采用建议 |
 
 ## 001 交付物
 
@@ -35,7 +35,7 @@
 - 预算与触发：估算 system + tool schema + 全部消息 + 预留输出；`total_tokens > trigger_tokens` 才触发 L2b；仅摘要旧轮次（保留最近 N 轮与当前任务）；原文不二次摘要；L2a 继续作为廉价前哨与降级路径
 - 摘要与恢复：8 字段结构化摘要（goal/constraints/confirmed_facts/files/decisions/todos/open_questions/recent_errors）；确定性 references 记录消息区间、`result_id` 列表、路径/错误码/关键数字/关键标记；identifier 保留率自动校验；`summaries` 表保存摘要 JSON、原文快照、token 估算与模型名；失败/超时/非法格式/摘要不更短均降级 L2a 并记录原因
 - 可观测性：`context_policy` / `context_budget` / `l2b` / `input_preview.summary_injected` 全覆盖；网页显示触发线、输出预留、摘要前后 token、覆盖区间、`summary_id`、保留项、摘要调用统计、保留率与降级原因
-- 测试与真实验收：`scripts\test.cmd` → **Ran 55 tests in 8.457s — OK**（002 原 38 项 + 003 新增 17 项）；`py_compile` 与内联 JS 语法通过；真实 `deepseek-flash` 4 轮 E2E：第 3 轮触发 L2b（覆盖消息 `[1, 8)`，预算 10185 → 9165，`saved_tokens=1020`，identifier 13/13 保留），第 4 轮 `read_tool_result` 两次 `ok` 回读确认第 55 行 `NEEDLE_7Q9-ORBIT-4821` 与第 56 行 `status=NOT_FOUND critical_number=4821`，缓存复用（`reused_cache`）生效；脱敏证据见 `specs/003-context-session-summary/evidence/e2e-summary.json`；浏览器实测 3 轮，控制台 0 错误
+- 测试与真实验收：`scripts\test.cmd` → **Ran 55 tests in 8.457s — OK**（002 原 38 项 + 003 新增 17 项）；`py_compile` 与内联 JS 语法通过；真实 `deepseek-flash` 4 轮 E2E：第 3 轮触发 L2b（覆盖消息 `[1, 8)`，预算 10185 → 9165，`saved_tokens=1020`，identifier 13/13 保留），第 4 轮 `read_tool_result` 两次 `ok` 回读确认第 55 行 `NEEDLE_7Q9-ORBIT-4821` 与第 56 行 `status=NOT_FOUND critical_number=4821`，缓存复用（`reused_cache`）生效；脱敏证据见 `specs/003-context-session-summary/evidence/e2e-summary.json`；浏览器实测 3 轮，控制台 0 错误；2026-12-23 补 Windows 反斜杠路径摘要校验回归修复与 1 项回归测试（全量 80 tests — OK，详见 `specs/003-context-session-summary/tasks.md`）
 - 文档：`specs/003-context-session-summary/{rationale,spec,plan,tasks}.md`、`docs/architecture.md`、`docs/design/context-management.md`、`docs/design/context-flow.md`（机制图解导读）、根 `README.md`、`agent-lab/README.md`
 
 ## 004 交付物
@@ -43,7 +43,7 @@
 - 代码：`agent-lab/agentlab/governance.py`（TOOL_POLICIES / scope / 幂等键 / ApprovalGovernor / 摘要参数）、`config.py`（APPROVAL_MODE / APPROVAL_TIMEOUT_SECONDS）、`artifacts.py`（approvals / idempotency 表与读写）、`loop.py`（schema → scope → 幂等查找 → 审批 → 单次执行 → 台账）、`tools/registry.py` + `builtin.py`（可选 idempotency_key）、`webapp.py`（WebApprovalBroker + /api/approvals）、`web/index.html`（审批卡片 / 策略横幅 / 过程追踪）、`app.py`（CLI 审批提示）
 - 权限与审批：5 个工具统一治理声明（access / scope / approval / timeout / 输出上限 / max_retries）；默认 `ask`，write_file / bash 逐次审批并支持同任务内 `allow_session`；显式 `auto` / `deny`；无 approver fail closed；审批超时默认 300s（1–3600）按拒绝处理；文件路径在审批前执行工作区 scope 校验，bash 固定工作区 cwd
 - 幂等与审计：write / exec 可选显式幂等键或按 run_id + tool + call_id 派生；同 key 同参数重放首次结果（不二次执行、不二次审批），同 key 不同参数返回 IDEMPOTENCY_CONFLICT；SQLite approvals / idempotency 台账与 trace approval 事件可对账
-- 测试与真实验收：`scripts\test.cmd` → **Ran 79 tests in 12.425s — OK**（001–003 原 55 项无回退 + 004 新增 24 项）；10 个 Python 文件编译通过、内联 JS 语法通过；真实 `deepseek-flash` CLI `ask` 编码闭环完成 list_dir → write calc.py/test_calc.py → bash 跑 unittest（Ran 2 tests / OK）；真实浏览器页面完成审批卡片 → 点击本会话始终允许 → 3 步完成，工作区 `web_e2e.txt` 实读 `WEB_OK`、SQLite 台账对账一致、控制台 0 错误；脱敏摘要见 `specs/004-approval-governance/evidence/e2e-summary.json`
+- 测试与真实验收：初始验收 `scripts\test.cmd` → **Ran 79 tests in 12.425s — OK**（001–003 原 55 项无回退 + 004 新增 24 项）；2026-12-23 补 003 Windows 路径回归后全量 → **Ran 80 tests in 12.936s — OK**（原 79 项无回退 + 1 项回归，详见 `specs/003-context-session-summary/tasks.md`）；10 个 Python 文件编译通过、内联 JS 语法通过；真实 `deepseek-flash` CLI `ask` 编码闭环完成 list_dir → write calc.py/test_calc.py → bash 跑 unittest（Ran 2 tests / OK）；真实浏览器页面完成审批卡片 → 点击本会话始终允许 → 3 步完成，工作区 `web_e2e.txt` 实读 `WEB_OK`、SQLite 台账对账一致、控制台 0 错误；脱敏摘要见 `specs/004-approval-governance/evidence/e2e-summary.json`
 - 文档：`specs/004-approval-governance/{rationale,spec,plan,tasks}.md`、`agent-lab/README.md`、`docs/architecture.md`、`docs/design/context-management.md`、根 `README.md`、本看板
 
 ## 宪章条款落地台账

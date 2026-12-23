@@ -233,7 +233,7 @@
 - 默认 `ask` + 会话 grant（单次任务运行内有效）；显式 `auto` 保留审计、仅本机受信开关；`deny` 只读拒绝；无 approver 或审批超时按拒绝并返回类型化错误（`APPROVAL_REQUIRED` / `APPROVAL_TIMEOUT`）。
 - 执行顺序固定为 schema → scope → 幂等查找 → 审批 → 单次执行 → 台账；`write_file` / `bash` 重放同 key 同参数返回首次结果（`replayed=true` + `original_result_id`），同 key 不同参数返回 `IDEMPOTENCY_CONFLICT`。
 - Web 采用同步 `/api/chat` + 进程内 `WebApprovalBroker` + 短轮询 `/api/approvals`（不依赖 SSE）；CLI 交互提示 y/a/n；审批事件带 `approval_id` / `params_summary` / `decision_source` / `latency_ms` 并写入 trace 与 `approvals` 表。
-- 验证：`scripts\test.cmd` 79 tests OK（001–003 原 55 项无回退）；真实模型 CLI `ask` 编码闭环（读 → 写 calc.py/test_calc.py → bash 跑 unittest 2 tests OK）；真实浏览器审批卡片点击「本会话始终允许」完成写入、SQLite 台账对账一致、控制台 0 错误。证据见 `specs/004-approval-governance/tasks.md` 与 `evidence/e2e-summary.json`。
+- 验证：`scripts\test.cmd` 80 tests OK（2026-12-23 最近一次；001–004 原 79 项无回退 + 003 Windows 路径回归 1 项）；真实模型 CLI `ask` 编码闭环（读 → 写 calc.py/test_calc.py → bash 跑 unittest 2 tests OK）；真实浏览器审批卡片点击「本会话始终允许」完成写入、SQLite 台账对账一致、控制台 0 错误。证据见 `specs/004-approval-governance/tasks.md` 与 `evidence/e2e-summary.json`。
 
 ## 9. 变更记录
 
@@ -242,5 +242,6 @@
 - 2026-12-21 002 收尾补强：Git 基线 + `.gitignore`；新增宪章条款台账与 2/3/6 延后豁免边界；`scripts/test.cmd` 一键验证；运行产物保留策略与脱敏 E2E 证据摘要；候选清单统一为 003（L2b）、004（审批与治理）、005（状态持久化）、006（SSE）、007（artifact/trace 归档）、008（L3）。
 - 2026-12-22 003 落地回写：记录 003 六项决议、实现细节与离线/真实模型/浏览器验证结果；003 标 done，候选清单转为 004+（004 建议优先）。
 - 2026-12-23 004 落地回写：记录审批治理、幂等与审计实现、79 项离线测试、真实模型 CLI 编码闭环与真实浏览器审批闭环；004 保持 in_progress（任务全勾，待用户验收）。
+- 2026-12-23 回归修复：003 摘要校验在 Windows 反斜杠路径下因 JSON 转义不一致误判 identifier 丢失，改为统一 JSON 转义匹配并补回归测试；全量 80 tests OK，004 保持 in_progress 待用户验收（详见 `specs/003-context-session-summary/tasks.md`）。
 - 2026-12-22 专题补充：新增 `docs/design/state-and-memory.md`（005/008 边界与市场记忆分层）与 `docs/research/agent-landscape.md`（001–003 市场对标与差距清单）；候选 005/008 加边界链接，候选编号与排期仍以 `specs/STATUS.md` 为准。
 

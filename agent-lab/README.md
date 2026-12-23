@@ -3,6 +3,8 @@
 用**真实大模型**驱动的多步 Agent：模型自己分析任务、决定调用哪个工具、执行、回填结果并给出回答。
 仅用 Python 标准库实现，提供 CLI 与网页对话界面；工具结果完整落盘到 SQLite，可按 `result_id` 分页回读，旧结果在预算触发时转为类型化预览；会话接近 token 阈值时对旧轮次生成 L2b 结构化摘要并保留原文指针；写文件与执行命令受审批关卡与幂等台账治理，全过程在网页端透明展示。
 
+> 当前阶段状态与验收口径以 `specs/STATUS.md` 为唯一来源；本文说明运行方式与当前实现能力。
+
 > 机制图解（对照网页“过程追踪”阅读，含 L2a/L2b 与 `result_id` 回读闭环）：`docs/design/context-flow.md`
 
 ## 目录
@@ -153,7 +155,7 @@ set "PYTHONDONTWRITEBYTECODE=1"
 "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" -B -m unittest discover -s agent-lab/tests -v
 ```
 
-离线测试用脚本化 stub Model，不联网、不消耗额度；覆盖 artifact 存储/分页/并发、L2a 字符预算、token 预算/阈值/钳制、L2b 摘要解析/保留率/缓存/降级/原文不变、治理声明/审批模式/scope/幂等/台账/Web 审批/CLI 提示、事件字段与网页接口。2026-12-23 验证结果：`scripts\test.cmd` 实测 **Ran 79 tests in 12.425s — OK**（001–003 原 55 项无回退 + 004 新增 24 项）；10 个改动/新增 Python 文件内存编译通过，内联 JS 语法检查通过（1 script block，34852 chars）；真实 `deepseek-flash` CLI 编码闭环（`APPROVAL_MODE=ask`，4 步完成 `list_dir → bash → write_file → write_file → bash`，审批记录含 `allow_once` / `allow_session` / `session_grant`，产物 `calc.py` / `test_calc.py`，`unittest` 2 tests OK）；真实浏览器审批闭环（审批卡片、本会话始终允许、工作区文件 `WEB_OK`、SQLite approvals/idempotency 对账一致、控制台 0 错误）。脱敏摘要见 `specs/004-approval-governance/evidence/e2e-summary.json`，历史证据见 `specs/002-context-governance/evidence/e2e-summary.json` 与 `specs/003-context-session-summary/evidence/e2e-summary.json`。
+离线测试用脚本化 stub Model，不联网、不消耗额度；覆盖 artifact 存储/分页/并发、L2a 字符预算、token 预算/阈值/钳制、L2b 摘要解析/保留率/缓存/降级/原文不变、003 摘要 Windows 反斜杠路径回归、治理声明/审批模式/scope/幂等/台账/Web 审批/CLI 提示、事件字段与网页接口。2026-12-23 最近一次验证结果：`scripts\test.cmd` 实测 **Ran 80 tests in 12.936s — OK**（001–004 原 79 项无回退 + 003 摘要 Windows 路径回归 1 项）；10 个改动/新增 Python 文件内存编译通过，内联 JS 语法检查通过（1 script block，34852 chars）；真实 `deepseek-flash` CLI 编码闭环（`APPROVAL_MODE=ask`，4 步完成 `list_dir → bash → write_file → write_file → bash`，审批记录含 `allow_once` / `allow_session` / `session_grant`，产物 `calc.py` / `test_calc.py`，`unittest` 2 tests OK）；真实浏览器审批闭环（审批卡片、本会话始终允许、工作区文件 `WEB_OK`、SQLite approvals/idempotency 对账一致、控制台 0 错误）。脱敏摘要见 `specs/004-approval-governance/evidence/e2e-summary.json`，历史证据见 `specs/002-context-governance/evidence/e2e-summary.json` 与 `specs/003-context-session-summary/evidence/e2e-summary.json`。
 
 ## 本阶段故意不做
 

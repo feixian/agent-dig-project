@@ -2,6 +2,8 @@
 
 系统思考与 Agent 学习资源入口。
 
+> 项目当前状态与验收口径以 `specs/STATUS.md` 为唯一来源；本页是仓库入口与运行概览。
+
 - **Agent System Thinking（主目录）**：`agent-system/README.md`
   - 从概率到系统：`agent-system/00-foundations/system-stack.md`
   - 工具契约：`agent-system/01-contracts/tool-contract.md`
@@ -40,7 +42,7 @@
 - 项目宪章：`specs/constitution.md`
 - 进度看板：`specs/STATUS.md`
 - 已完成阶段：`specs/001-minimal-agent/spec.md`、`specs/002-context-governance/spec.md`、`specs/003-context-session-summary/spec.md`
-- 当前阶段：004 审批与治理（`in_progress`：T1–T10 全 `[x]`，实现与验证完成；79 项离线测试 + 真实 CLI 编码闭环 + 真实浏览器审批闭环，待用户验收；阶段阐述见 `specs/004-approval-governance/rationale.md`，验收证据见同目录 `tasks.md` 与 `evidence/e2e-summary.json`）
+- 当前阶段：004 审批与治理（`in_progress`：T1–T10 全 `[x]`，实现与验证完成；80 项离线测试（含 003 Windows 反斜杠路径摘要回归 1 项）+ 真实 CLI 编码闭环 + 真实浏览器审批闭环，待用户验收；阶段阐述见 `specs/004-approval-governance/rationale.md`，验收证据见同目录 `tasks.md` 与 `evidence/e2e-summary.json`）
 - 下一阶段候选：005 状态持久化与恢复；006 SSE 流式推送；007 artifact/trace 归档与保留策略；008 跨会话长期记忆/检索（有真实需求再立项）
 - 宪章条款落地台账（2/3/4/6 已随 004 实现并验证；OS 级沙箱 / 无人值守策略仍为后续边界）：`specs/STATUS.md`
 

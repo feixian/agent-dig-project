@@ -24,7 +24,7 @@
 | L2b 会话摘要 | token 预算、8 字段结构化摘要、identifier 保留率 100% 断言、失败降级、缓存复用 | `agent-lab/agentlab/context_budget.py`、`summaries.py` |
 | 过程可观测 | trace JSONL、网页过程追踪、实际发送消息预览、决策理由、压缩统计 | `agent-lab/agentlab/trace.py`、`web/index.html` |
 | 审批与治理（004） | `TOOL_POLICIES` + scope 校验 + `ApprovalGovernor`（默认 `ask` / 会话授权 / 显式 `auto` / `deny`）+ 审批与幂等台账 + CLI/Web 审批 | `agent-lab/agentlab/governance.py`、`loop.py`、`artifacts.py`、`tests/test_governance.py` |
-| 测试与证据 | 79 个离线测试（001–003 原 55 项无回退 + 004 新增 24 项）；真实模型 CLI 编码闭环；真实浏览器审批闭环 0 错误 | `scripts/test.cmd`、`specs/004-approval-governance/evidence/e2e-summary.json` |
+| 测试与证据 | 80 个离线测试（001–004 原 79 项无回退 + 003 Windows 路径摘要回归 1 项）；真实模型 CLI 编码闭环；真实浏览器审批闭环 0 错误 | `scripts/test.cmd`、`specs/004-approval-governance/evidence/e2e-summary.json`、`specs/003-context-session-summary/tasks.md` |
 
 ## 3. 与市场对照
 
@@ -43,7 +43,7 @@
 | 长期记忆 | ChatGPT Memory、Claude memory tool、Mem0/Zep/Letta；编码 Agent 多用 AGENTS.md/CLAUDE.md + repo map | `AGENTS.md` 已有；L3 候选 008 未立项 | 编码场景符合主流（按需，不急于做） |
 | 可观测性 | trace/span、成本延迟仪表；闭源 CLI 通常不展示完整 prompt 组装 | trace JSONL + 过程追踪 + input_preview + 决策理由 + 压缩前后统计 | 相对领先（透明度） |
 | 流式与交互扩展 | SSE/streaming 输出、hooks、斜杠命令、MCP 工具 | 无（006 候选；hooks/MCP backlog） | 落后 |
-| 系统评测 | SWE-bench 类基准、回归评测集、轨迹评测 | 79 个离线测试 + 真实模型/浏览器 E2E 证据，无系统 eval 集 | 中等偏弱（backlog） |
+| 系统评测 | SWE-bench 类基准、回归评测集、轨迹评测 | 80 个离线测试 + 真实模型/浏览器 E2E 证据，无系统 eval 集 | 中等偏弱（backlog） |
 | 多模型/协议 | OpenAI、Anthropic、本地模型、MCP | 单一 OpenAI 兼容协议；Model 协议可替换缝已有 | 基础可用 |
 
 ## 4. 做得扎实的点

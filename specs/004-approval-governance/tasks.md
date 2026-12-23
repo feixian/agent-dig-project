@@ -20,6 +20,7 @@
 ## 验证记录
 
 - **离线全量回归**：scripts\test.cmd → **Ran 79 tests in 12.425s — OK**（001–003 原 55 项无回退；004 新增 test_governance.py 24 项，覆盖声明 / 配置 / scope / 审批模式 / 会话授权 / 超时 / 无通道 fail closed / 幂等 replay 与冲突 / SQLite 台账 / trace 关联 / Web HTTP + CLI 提示）。
+- **2026-12-23 后续回归补充**：修复 003 摘要校验 Windows 反斜杠路径误判并新增 1 项回归测试后，scripts\test.cmd → **Ran 80 tests in 12.936s — OK**（004 原 79 项无回退；详见 specs\003-context-session-summary\tasks.md）。
 - **先红后绿**：新增 WebApprovalTests.test_approval_api_errors_and_empty_pending 初始真实失败（POST /api/approvals/appr_bad 提前返回未耗尽请求体，Windows 报 WinError 10053）；修复 agent-lab/webapp.py 为先有界读取请求体再校验 approval_id，同测试转绿后全量通过。
 - **编译与前端语法**：10 个变更 / 新增 Python 文件内存 compile() → PY_COMPILE_OK 10；提取 agent-lab/agentlab/web/index.html 内联脚本以 vm.Script 编译 → ok (1 script block, 34852 chars)。
 - **真实模型 CLI 编码闭环**（deepseek-flash，隔离 WORKSPACE_DIR，APPROVAL_MODE=ask，MAX_STEPS=10，管道输入审批 y/a/a/a）：4 步完成 list_dir → bash → write_file × 2 → bash → final；write_file 首次由 user allow_session、第二次 session_grant 复用；最终 bash 运行完整 Python -m unittest test_calc.py 返回 Ran 2 tests in 0.000s / OK，生成 calc.py 与 test_calc.py，状态 done。SQLite approvals 4 行与事件一致。
