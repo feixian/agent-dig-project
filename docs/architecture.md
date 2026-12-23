@@ -226,4 +226,5 @@ stopped: {step, answer, progress, max_steps, status}
 - 上下文流转与压缩机制图解（完整底稿 → 模型输入副本、L2a/L2b 对照、`result_id` 本地回读闭环）：`docs/context-flow.md`
 - 会话状态持久化与记忆分层（005/008 边界、市场会话/记忆产品对照）：`docs/state-and-memory.md`
 - 项目对标与差距清单（001–004 vs 市场编码 Agent，差距→阶段/backlog）：`docs/agent-landscape.md`
+- 自主执行、隔离边界与验收节奏（四类基础能力、分支 vs 沙箱、human-on-the-loop 与阶段验收讨论）：`docs/autonomy-and-safety.md`
 

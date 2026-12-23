@@ -95,9 +95,11 @@
 - 术语定义（Context vs State vs Memory、Durable Execution、HITL、Idempotency）：`agent-system/00-foundations/glossary.md`
 - 上下文治理、004 落地与 005+ 候选：`docs/context-management.md`
 - 项目对标与差距：`docs/agent-landscape.md`
+- 自主执行、沙箱与阶段验收节奏：`docs/autonomy-and-safety.md`
 - 进度与候选编号：`specs/STATUS.md`
 - 003 阶段 Why：`specs/003-context-session-summary/rationale.md`
 
 ## 8. 变更记录
 
 - 2026-12-22 初稿：从 004/005 阶段讨论中沉淀「三层记忆模型 + 005/008 边界 + 市场会话持久化/长期记忆形态」，作为 005/008 立项前的非正式设计输入；术语定义链接 glossary，不重复。
+- 2026-12-23 补充关联：新增 `docs/autonomy-and-safety.md`，记录审批/策略/沙箱/审计、分支隔离与无人值守边界；005 仍只负责会话持久化与恢复。

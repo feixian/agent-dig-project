@@ -81,3 +81,4 @@
 - `docs/context-flow.md`：上下文流转与压缩机制图解导读（完整底稿 `state.messages` vs 临时 `model_messages`、L2a/L2b 对照与触发条件、`result_id` 与 `read_tool_result` 本地回读闭环、网页过程追踪字段对照、常见误解与边界）
 - `docs/state-and-memory.md`：会话状态持久化（005）与 L3 长期记忆（008）的边界、三层记忆模型与市场会话/记忆产品对照（非正式；Context/State/Memory 的 canonical 定义在 `agent-system/00-foundations/glossary.md`）
 - `docs/agent-landscape.md`：001–004 与市场编码 Agent / Agent 框架的对标、优势与差距清单（差距映射到 005–008、后续安全增强或未排期 backlog；候选编号与排期以本看板为准）
+- `docs/autonomy-and-safety.md`：审批/策略/沙箱/审计四类基础能力、分支 vs 沙箱、个人项目 human-on-the-loop 无人值守与阶段验收节奏讨论（非正式；不改变当前阶段与候选编号）

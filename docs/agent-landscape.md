@@ -83,6 +83,7 @@
 
 - 上下文治理 L0–L3、004 落地与 005+ 候选：`docs/context-management.md`
 - 会话持久化 vs 记忆分层：`docs/state-and-memory.md`
+- 自主执行、沙箱与阶段验收节奏：`docs/autonomy-and-safety.md`
 - 架构与模块：`docs/architecture.md`
 - 进度看板与候选编号：`specs/STATUS.md`
 - 术语底线：`agent-system/00-foundations/glossary.md`
@@ -91,3 +92,4 @@
 
 - 2026-12-22 初稿：基于 001–003 落地结果与公开市场机制整理对标表、优势、差距清单与目标定位；差距映射到现有 004–008 或列为未排期 backlog，不改变 STATUS 的候选编号与顺序。
 - 2026-12-23 同步 004 落地状态：审批/幂等/执行层 scope 已实现并验证（待验收），离线测试口径更新为 79；OS 沙箱与无人值守策略仍列为后续边界。
+- 2026-12-23 补充自主执行与安全边界讨论链接：市场多策略收敛、分支与沙箱边界、个人项目 human-on-the-loop 与阶段验收节奏见 `docs/autonomy-and-safety.md`。

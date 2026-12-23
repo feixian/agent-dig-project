@@ -30,6 +30,7 @@
 - 上下文流转与压缩机制图解（对照网页过程追踪阅读）：`docs/context-flow.md`
 - 会话状态持久化与记忆分层（005/008 边界与市场形态）：`docs/state-and-memory.md`
 - 项目对标与差距清单（001–004 vs 市场 Agent）：`docs/agent-landscape.md`
+- 自主执行、隔离边界与验收节奏（审批/策略/沙箱/审计、分支 vs 沙箱、无人值守）：`docs/autonomy-and-safety.md`
 
 ## 规格与进度（SDD）
 
