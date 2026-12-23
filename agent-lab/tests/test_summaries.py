@@ -174,6 +174,65 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(checked['missing'], [])
         self.assertTrue(checked['via_source_pointers'])
 
+    def test_windows_backslash_paths_preserved_in_body_and_source_pointers(self):
+        messages = [
+            {
+                'role': 'user',
+                'content': '读取 agent-lab\\README.md 与 scripts\\test.cmd',
+            },
+            {
+                'role': 'tool',
+                'content': json.dumps({'path': 'scripts\\test.cmd'}, ensure_ascii=False),
+            },
+        ]
+        identifiers = extract_source_identifiers(messages, 0, 2, [])
+        self.assertIn('agent-lab\\README.md', identifiers['paths'])
+        self.assertIn('scripts\\test.cmd', identifiers['paths'])
+
+        pointer_only = build_summary_record(
+            {
+                'goal': '读取 Windows 路径文件',
+                'constraints': [],
+                'confirmed_facts': [],
+                'files': [],
+                'decisions': [],
+                'todos': [],
+                'open_questions': [],
+                'recent_errors': [],
+            },
+            message_start=0,
+            message_end=2,
+            result_ids=[],
+            original_messages=messages,
+        )
+        checked = pointer_only['preservation']
+        self.assertEqual(checked['rate'], 1.0)
+        self.assertEqual(checked['missing'], [])
+        self.assertIn('paths:agent-lab\\README.md', checked['via_source_pointers'])
+        self.assertIn('paths:scripts\\test.cmd', checked['via_source_pointers'])
+
+        in_body = build_summary_record(
+            {
+                'goal': '读取 agent-lab\\README.md',
+                'constraints': [],
+                'confirmed_facts': ['scripts\\test.cmd 保持可读'],
+                'files': [],
+                'decisions': [],
+                'todos': [],
+                'open_questions': [],
+                'recent_errors': [],
+            },
+            message_start=0,
+            message_end=2,
+            result_ids=[],
+            original_messages=messages,
+        )
+        checked = in_body['preservation']
+        self.assertEqual(checked['rate'], 1.0)
+        self.assertEqual(checked['missing'], [])
+        self.assertEqual(checked['in_summary_body'], 2)
+        self.assertEqual(checked['via_source_pointers'], [])
+
     def test_build_summary_messages_contains_version_range_and_result_ids(self):
         messages = [
             {'role': 'user', 'content': '旧问题'},

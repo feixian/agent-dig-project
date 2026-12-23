@@ -288,10 +288,11 @@ def validate_summary_preservation(record: dict) -> dict:
     for category, values in groups:
         for value in values:
             text = str(value)
+            escaped_text = json.dumps(text, ensure_ascii=False)[1:-1]
             checked += 1
-            if text in summary_text:
+            if escaped_text in summary_text:
                 in_body += 1
-            elif text in reference_text:
+            elif escaped_text in reference_text:
                 via_pointers.append(category + ':' + text)
             else:
                 missing.append(category + ':' + text)

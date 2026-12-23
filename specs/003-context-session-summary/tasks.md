@@ -18,6 +18,7 @@
 ## 验证证据（实现后填写）
 
 - 离线全量测试：`scripts\test.cmd` → **Ran 55 tests in 8.457s — OK**（002 原有 38 项无回归 + 003 新增 17 项；新增/扩展文件：`test_context_budget.py` 4 项、`test_summaries.py` 4 项、`test_artifacts.py` +1、`test_loop.py` +6、`test_openai_compat.py` +1、`test_webapp.py` +1）。
+- 2026-12-23 回归修复（Windows 反斜杠路径）：`validate_summary_preservation` 原先用 `json.dumps` 后的摘要/指针文本匹配未转义的 identifier，导致 `agent-lab\README.md`、`scripts\test.cmd` 等路径被误判丢失并触发 L2b 降级；改为两侧统一使用 JSON 转义后的文本匹配。新增 `test_windows_backslash_paths_preserved_in_body_and_source_pointers`（先红后绿，覆盖摘要正文与 source pointers 两条路径）；`scripts\test.cmd` → **Ran 80 tests in 12.936s — OK**（原 79 项无回退 + 1 项回归测试）。
 - 编译与前端语法：`py_compile` 覆盖 `context_budget.py`、`summaries.py`、`loop.py`、`artifacts.py`、`config.py`、`prompts.py`、`state.py`、`llm/openai_compat.py`、`webapp.py` → `PY_COMPILE_OK`；提取 `index.html` 内联脚本执行 `node --check` → `JS_SYNTAX_OK`。
 - 真实模型 E2E（`deepseek-flash`，8001 隔离服务；配置 `MODEL_CONTEXT_TOKENS=12000`、`CONTEXT_TRIGGER_RATIO=0.5`（触发线 6000）、`RESERVED_OUTPUT_TOKENS=4096`、`L2B_KEEP_RECENT_TURNS=2`）：
   - 第 1 轮：模型调用 `read_file` 读取 `e2e-report.txt`（130 行），产生 artifact `result_id`；
