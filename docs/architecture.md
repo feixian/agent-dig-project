@@ -1,7 +1,7 @@
 # 项目架构（Architecture）
 
 > 全项目的地图：东西在哪、彼此怎么连、按什么流程推进。先看这页。
-> 关联：`specs/README.md`（SDD 规则）、`specs/constitution.md`（硬约束）、`specs/001-minimal-agent/`（done）、`specs/002-context-governance/`（done）、`specs/003-context-session-summary/`（done）、`specs/004-approval-governance/`（当前阶段，in_progress：实现验证完成待验收）。
+> 关联：`docs/README.md`（文档地图）、`specs/README.md`（SDD 规则）、`specs/constitution.md`（硬约束）、`specs/001-minimal-agent/`（done）、`specs/002-context-governance/`（done）、`specs/003-context-session-summary/`（done）、`specs/004-approval-governance/`（当前阶段，in_progress：实现验证完成待验收）。
 
 ## 1. 这是什么
 
@@ -222,9 +222,9 @@ stopped: {step, answer, progress, max_steps, status}
 
 ## 10. 专题设计
 
-- 上下文与工具输出治理（主流做法、L0–L3 分层、002/003/004 决议与落地结果、005+ 候选）：`docs/context-management.md`
-- 上下文流转与压缩机制图解（完整底稿 → 模型输入副本、L2a/L2b 对照、`result_id` 本地回读闭环）：`docs/context-flow.md`
-- 会话状态持久化与记忆分层（005/008 边界、市场会话/记忆产品对照）：`docs/state-and-memory.md`
-- 项目对标与差距清单（001–004 vs 市场编码 Agent，差距→阶段/backlog）：`docs/agent-landscape.md`
-- 自主执行、隔离边界与验收节奏（四类基础能力、分支 vs 沙箱、human-on-the-loop 与阶段验收讨论）：`docs/autonomy-and-safety.md`
+- 上下文与工具输出治理（主流做法、L0–L3 分层、002/003/004 决议与落地结果、005+ 候选）：`docs/design/context-management.md`
+- 上下文流转与压缩机制图解（完整底稿 → 模型输入副本、L2a/L2b 对照、`result_id` 本地回读闭环）：`docs/design/context-flow.md`
+- 会话状态持久化与记忆分层（005/008 边界、市场会话/记忆产品对照）：`docs/design/state-and-memory.md`
+- 项目对标与差距清单（001–004 vs 市场编码 Agent，差距→阶段/backlog）：`docs/research/agent-landscape.md`
+- 自主执行、隔离边界与验收节奏（四类基础能力、分支 vs 沙箱、human-on-the-loop 与阶段验收讨论）：`docs/design/autonomy-and-safety.md`
 

@@ -3,7 +3,7 @@
 用**真实大模型**驱动的多步 Agent：模型自己分析任务、决定调用哪个工具、执行、回填结果并给出回答。
 仅用 Python 标准库实现，提供 CLI 与网页对话界面；工具结果完整落盘到 SQLite，可按 `result_id` 分页回读，旧结果在预算触发时转为类型化预览；会话接近 token 阈值时对旧轮次生成 L2b 结构化摘要并保留原文指针；写文件与执行命令受审批关卡与幂等台账治理，全过程在网页端透明展示。
 
-> 机制图解（对照网页“过程追踪”阅读，含 L2a/L2b 与 `result_id` 回读闭环）：`docs/context-flow.md`
+> 机制图解（对照网页“过程追踪”阅读，含 L2a/L2b 与 `result_id` 回读闭环）：`docs/design/context-flow.md`
 
 ## 目录
 
@@ -159,11 +159,11 @@ set "PYTHONDONTWRITEBYTECODE=1"
 
 - OS 级沙箱 / 进程与网络隔离（`bash` 仍为工作区 cwd 下的 shell；生产 / 远程 / 无人值守需后续安全增强）
 - 多用户身份 / RBAC / 无人值守 allowlist 策略体系（本阶段只保证无交互 fail closed，`auto` 仅本机受信开关）
-- 状态落盘 / 刷新恢复 / 跨进程会话（005；边界见 `docs/state-and-memory.md`）
+- 状态落盘 / 刷新恢复 / 跨进程会话（005；边界见 `docs/design/state-and-memory.md`）
 - SSE 流式推送（006；当前请求完成后一次性返回过程事件，审批用短轮询）
 - Artifact / trace 自动过期清理与归档策略（007；当前只落盘，不自动删除）
 - 向量数据库 / embedding / RAG / 跨会话长期记忆（008，有真实需求再立项）
 - 增量编辑 / `apply_patch` / 搜索 / repo 索引 / subagent 等 coding 工具面扩展（backlog）
 - 评测平台、multi-agent（后续按真实需求再立项）
 
-后续路线见 `docs/context-management.md`；004 规格与证据见 `specs/004-approval-governance/`；003 见 `specs/003-context-session-summary/`；002 归档于 `specs/002-context-governance/`。
+后续路线见 `docs/design/context-management.md`；004 规格与证据见 `specs/004-approval-governance/`；003 见 `specs/003-context-session-summary/`；002 归档于 `specs/002-context-governance/`。

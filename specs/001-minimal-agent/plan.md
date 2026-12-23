@@ -116,5 +116,5 @@
 - 工具输出策略 / 循环内旧结果压缩 → 下一阶段跨轮摘要压缩与精确 token 预算
 - 工具声明预留 side_effect / approval 字段 → 下一阶段治理
 - Model 协议不变 → 换模型 / 多模型
-- 上下文与工具输出治理的完整分析、001 现状、风险与候选 002/003/004 任务草案 → `docs/context-management.md`（设计输入，非正式 spec）
+- 上下文与工具输出治理的完整分析、001 现状、风险与候选 002/003/004 任务草案 → `docs/design/context-management.md`（设计输入，非正式 spec）
 

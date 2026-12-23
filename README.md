@@ -25,12 +25,13 @@
 
 ## 架构
 
+- 文档地图与维护约定（先看这页）：`docs/README.md`
 - 整体架构：`docs/architecture.md`
-- 上下文与工具输出治理（L0–L3、002/003/004 落地结果与 005+ 候选）：`docs/context-management.md`
-- 上下文流转与压缩机制图解（对照网页过程追踪阅读）：`docs/context-flow.md`
-- 会话状态持久化与记忆分层（005/008 边界与市场形态）：`docs/state-and-memory.md`
-- 项目对标与差距清单（001–004 vs 市场 Agent）：`docs/agent-landscape.md`
-- 自主执行、隔离边界与验收节奏（审批/策略/沙箱/审计、分支 vs 沙箱、无人值守）：`docs/autonomy-and-safety.md`
+- 上下文与工具输出治理（L0–L3、002/003/004 落地结果与 005+ 候选）：`docs/design/context-management.md`
+- 上下文流转与压缩机制图解（对照网页过程追踪阅读）：`docs/design/context-flow.md`
+- 会话状态持久化与记忆分层（005/008 边界与市场形态）：`docs/design/state-and-memory.md`
+- 项目对标与差距清单（001–004 vs 市场 Agent）：`docs/research/agent-landscape.md`
+- 自主执行、隔离边界与验收节奏（审批/策略/沙箱/审计、分支 vs 沙箱、无人值守）：`docs/design/autonomy-and-safety.md`
 
 ## 规格与进度（SDD）
 

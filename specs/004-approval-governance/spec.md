@@ -37,7 +37,7 @@
    - 声明并执行层强制「重试上限」：write / exec 自动重试 0 次；读工具按声明执行（补齐宪章 4 的「重试上限」）。
 6. **可观测与文档**
    - 网页过程追踪展示审批模式、审批事件、幂等 replay 标记、scope 拒绝原因。
-   - 更新 `agent-lab/README.md`（审批模式、风险提示）、`docs/architecture.md`、`docs/context-management.md` 候选 004、`specs/STATUS.md` 宪章条款台账（条款 2/3/6/4 状态与证据）。
+   - 更新 `agent-lab/README.md`（审批模式、风险提示）、`docs/architecture.md`、`docs/design/context-management.md` 候选 004、`specs/STATUS.md` 宪章条款台账（条款 2/3/6/4 状态与证据）。
 7. **测试与验收证据**
    - 离线测试覆盖：`ask` / `auto` / `deny` 模式、允许 / 拒绝 / 会话允许、无交互 fail closed、scope 越界拒绝、幂等重放不二次执行、审批 / 幂等台账落盘、trace 事件、Web 审批接口、CLI 审批流程（stub Model，不联网）。
    - 真实模型 E2E：编码闭环（读 → 写 → 跑测试）在 `ask` + 会话允许下完成；拒绝路径返回可解释错误；浏览器验证 0 控制台错误。
@@ -69,7 +69,7 @@
 - [x] AC6 scope：`write_file` 越界路径（`..`、绝对路径、工作区外路径解析）被拒绝；`bash` 仅在工作区 cwd 执行；拒绝原因进入工具错误与 trace（测试）。工作区外 symlink 沿用 `Path.resolve()` 校验，未单独构造 OS 级竞态测试（无 OS 沙箱，见边界）。
 - [x] AC7 审计：trace 事件含 `approval_id`、tool、参数摘要、decision、时间；审批台账与幂等台账落 SQLite 且可追溯（测试 + 样例 trace + 真实浏览器台账对账）。
 - [x] AC8 回归与真实 E2E：`scripts\test.cmd` 全量通过（含既有 55 项，总数以实际为准）；真实模型编码闭环（读 → 写 → 跑测试）在 `ask` + 会话允许下完成；Web 浏览器控制台 0 错误。（实测 79 项；详见 `tasks.md` 与 `evidence/e2e-summary.json`）
-- [x] AC9 文档与台账：`agent-lab/README.md`、`docs/architecture.md`、`docs/context-management.md`、`specs/STATUS.md` 的条款 2/3/6/4 状态与证据更新；tasks.md 记录实际命令与输出摘要。
+- [x] AC9 文档与台账：`agent-lab/README.md`、`docs/architecture.md`、`docs/design/context-management.md`、`specs/STATUS.md` 的条款 2/3/6/4 状态与证据更新；tasks.md 记录实际命令与输出摘要。
 
 ## 5. Open Questions
 

@@ -1,7 +1,7 @@
 # 上下文流转与压缩机制 · 图解导读（Context Flow）
 
 > 状态：机制导读文档（与 002/003 已落地代码对齐，2026-12-22）  
-> 关联：`docs/architecture.md`、`docs/context-management.md`、`specs/003-context-session-summary/rationale.md`、`specs/003-context-session-summary/spec.md`、`specs/003-context-session-summary/tasks.md`  
+> 关联：`docs/architecture.md`、`docs/design/context-management.md`、`specs/003-context-session-summary/rationale.md`、`specs/003-context-session-summary/spec.md`、`specs/003-context-session-summary/tasks.md`
 > 定位：把网页“过程追踪”里看到的一堆字段，翻译成一条能对照界面与代码理解的流水线。规则、决议与验收以关联文档为准，本文只做机制讲解与图解；不重复抄写规范。
 
 ## 0. 先记住四句话
@@ -330,7 +330,7 @@ scripts\test.cmd
 ## 10. 相关 canonical 文档
 
 - 整体架构与模块职责：`docs/architecture.md`
-- 上下文治理规则、002/003 决议与 004+ 候选：`docs/context-management.md`
+- 上下文治理规则、002/003 决议与 004+ 候选：`docs/design/context-management.md`
 - 003 阶段阐述（Why）：`specs/003-context-session-summary/rationale.md`
 - 003 正式规格（What）：`specs/003-context-session-summary/spec.md`
 - 003 计划与验收证据（How）：`specs/003-context-session-summary/plan.md`、`specs/003-context-session-summary/tasks.md`

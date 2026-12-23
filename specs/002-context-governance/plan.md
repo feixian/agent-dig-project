@@ -132,7 +132,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
 | `agent-lab/agentlab/web/index.html` | 策略横幅/上下文面板显示预算与钉住；模型事件显示触发原因/类型化预览/result_id；工具卡片显示 result_id/落盘状态 |
 | `agent-lab/tests/test_artifacts.py`（新增） | ArtifactStore 存取/分页/未知 id/参数边界 |
 | `agent-lab/tests/test_loop.py` / `test_webapp.py` | 适配工具数 5 与新策略；新增压缩预算/钉住/类型预览/回读/原文不变/事件字段测试 |
-| `agent-lab/README.md`、`docs/architecture.md`、`docs/context-management.md`、`specs/STATUS.md`、`specs/002-...` | 同步实现、验收证据与状态 |
+| `agent-lab/README.md`、`docs/architecture.md`、`docs/design/context-management.md`、`specs/STATUS.md`、`specs/002-...` | 同步实现、验收证据与状态 |
 
 ## 4. 工具清单（002：5 个）
 

@@ -2,7 +2,7 @@
 
 状态：in_progress（spec / plan approved；实现与验证完成，待用户验收）
 最后更新：2026-12-23
-关联：`spec.md`（要什么 / 怎么验收）、`docs/context-management.md`（候选 004）、`docs/agent-landscape.md`（差距 #2）、`docs/state-and-memory.md`（005 边界）、`specs/STATUS.md`
+关联：`spec.md`（要什么 / 怎么验收）、`docs/design/context-management.md`（候选 004）、`docs/research/agent-landscape.md`（差距 #2）、`docs/design/state-and-memory.md`（005 边界）、`specs/STATUS.md`
 定位：本文记录本阶段的 Why——要解决的问题、设计思考点、取舍与边界；接口与验收以 `spec.md` 为准。
 
 ## 1. 一句话 Why
@@ -20,7 +20,7 @@
 - 条款 6（最小权限）：`partial`——文件工具有工作区路径限制，但未作为执行层的统一 scope 声明与校验；`bash` 为固定 cwd + `shell=True`，无 OS 级沙箱。
 - 条款 4（处处有界）：`partial`——timeout / 输出上限 / 步数已有，重试上限未做。
 
-按用户 2026-12-22 的方向：先做成单 Agent 编码可用的编码 Agent，后续再扩多 Agent；当前阶段先把 004 做扎实、保证正常可用，再按 backlog 补工具面（增量编辑 / 搜索等）。003 已在上下文治理对齐主流；`docs/agent-landscape.md` 把权限 / 治理列为差距 #2，`specs/STATUS.md` 把 004 列为下一阶段优先，且明确「进入生产 / 远程 / 无人值守前必须先完成」。
+按用户 2026-12-22 的方向：先做成单 Agent 编码可用的编码 Agent，后续再扩多 Agent；当前阶段先把 004 做扎实、保证正常可用，再按 backlog 补工具面（增量编辑 / 搜索等）。003 已在上下文治理对齐主流；`docs/research/agent-landscape.md` 把权限 / 治理列为差距 #2，`specs/STATUS.md` 把 004 列为下一阶段优先，且明确「进入生产 / 远程 / 无人值守前必须先完成」。
 
 ## 3. 核心设计思考点
 

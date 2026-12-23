@@ -15,4 +15,5 @@
 6. **运行产物与敏感信息**：`agent-lab/traces/`、`agent-lab/artifacts/`、`.env*`、`.codex/`、`__pycache__/`、`roles.txt` 不进入 Git；提交前检查 `git status`，不要把真实 API Key、Token、个人邮箱或内网地址写进仓库。
 7. **验证方式**：优先运行 `scripts\test.cmd`；Windows 下使用 cmd 兼容命令并设置 UTF-8（详见 `agent-lab/README.md` 与 `specs/002-context-governance/tasks.md`）。新阶段新增验收测试后，必须更新 tasks.md 中的实际命令与输出摘要。
 8. **探索与承诺分离**：头脑风暴、市场调研、对标等探索内容写入 `docs/` 设计笔记，不写进 `specs/`、不提前起下一阶段目录；只有改变阶段顺序、范围、边界或验收标准的结论才回写 `specs/STATUS.md` 或对应阶段 `rationale.md`。候选编号与排期以 STATUS 为准，设计笔记里的 backlog 不等于正式候选；细则见 `specs/README.md` 推进规则第 10 条。
+9. **文档维护**：新增、移动或归档 `docs/` 文档前先读 `docs/README.md`；按职责和领域放置，同步文档索引与全仓链接，并运行 `scripts\check_docs.cmd` 验证。
 

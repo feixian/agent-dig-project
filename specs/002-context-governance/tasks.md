@@ -34,7 +34,7 @@
 | T4 | `test_loop.py::test_artifacts_persisted_for_ok_error_and_rejected` 验证 ok/error/rejected 三类结果均落盘，事件含 result_id/artifact_persisted 且 DB 内容与 tool 消息完全一致；`test_run_budget_trigger_readback_and_state_unmodified` 验证预算触发、模型输入含类型化信封、state.messages 原文不变、trace 结果一致；`test_budget_below_does_not_compact` 与 `test_old_tool_results_compacted_only_for_model_input` 覆盖新 stats。 |
 | T5 | `test_loop.py::test_context_and_model_events` 与 `test_run_budget_trigger_readback_and_state_unmodified` 验证 `context_policy` 六个字段与 system_prompt 新增规则；`test_webapp.py` 验证默认 12000 与钉住/类型感知标志；环境变量通过 `ARTIFACT_DIR` 隔离到临时目录。 |
 | T6 | `test_webapp.py` 8 项通过；浏览器实测页面显示策略横幅、每步压缩触发/预算/节省字符、类型化预览（`typed` + result_id）、工具卡片 `res_xxx · 已落盘`，控制台 error 日志 0 条。 |
-| T7 | 已更新 `specs/002-context-governance/{spec,plan,tasks}.md`、`specs/STATUS.md`、`docs/architecture.md`、`docs/context-management.md`、根 `README.md`、`agent-lab/README.md`。 |
+| T7 | 已更新 `specs/002-context-governance/{spec,plan,tasks}.md`、`specs/STATUS.md`、`docs/architecture.md`、`docs/design/context-management.md`、根 `README.md`、`agent-lab/README.md`。 |
 | T8 | 见下方真实模型端到端记录；全量测试与编译检查均通过。 |
 
 ### 真实模型 + 浏览器端到端记录（AC7）
@@ -47,7 +47,7 @@
   - 第 6 步模型调用 `read_tool_result(result_id="res_138b25b0aa25", start=0, end=4382)`；该调用自身 result_id=`res_06000a5f011a`，`source_result_id=res_138b25b0aa25`，状态 ok。
   - 浏览器答案：`NEEDLE_7Q9-ORBIT-4821`，并说明通过 `read_tool_result` 回读 `res_138b25b0aa25`；界面显示「7/20 步 · 工具 6 次 · 旧结果压缩省 11.4k 字符」、类型化预览与钉住策略；控制台 errors=[]。
   - SQLite 校验（`agent-lab/artifacts/artifacts.db`）：`DB_MATCH_FIRST=True`、`ORIGINAL_CHARS=4382`、`READBACK_SLICE_MATCH=True`、`READBACK_TOTAL=4382`、`TRUNCATED=False`、6 条 artifact 记录全部落盘。
-- 证据归档：完整 trace 与 SQLite 属于本地运行产物（已由 `.gitignore` 排除）；仓库内保留脱敏摘要与哈希 `specs/002-context-governance/evidence/e2e-summary.json`（trace sha256 `a282dc30...`，artifact DB 快照 sha256 `f715999d...`），长期策略见 `docs/context-management.md` 候选 007。
+- 证据归档：完整 trace 与 SQLite 属于本地运行产物（已由 `.gitignore` 排除）；仓库内保留脱敏摘要与哈希 `specs/002-context-governance/evidence/e2e-summary.json`（trace sha256 `a282dc30...`，artifact DB 快照 sha256 `f715999d...`），长期策略见 `docs/design/context-management.md` 候选 007。
 
 ### 实现落地说明（相对 plan 草案的细化）
 

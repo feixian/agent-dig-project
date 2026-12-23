@@ -2,7 +2,7 @@
 
 > 状态：design-note + 002/003 done、004 in_progress（实现与验证完成，待用户验收；正式规格见 `specs/002-context-governance/`、`specs/003-context-session-summary/`、`specs/004-approval-governance/`）
 > 日期：2026-12-22  
-> 关联：`docs/architecture.md`、`docs/context-flow.md`（机制图解导读）、`specs/001-minimal-agent/`、`specs/002-context-governance/`、`specs/003-context-session-summary/`、`specs/STATUS.md`、`agent-lab/agentlab/loop.py`、`agent-lab/agentlab/artifacts.py`、`agent-lab/agentlab/context_budget.py`、`agent-lab/agentlab/summaries.py`  
+> 关联：`docs/architecture.md`、`docs/design/context-flow.md`（机制图解导读）、`specs/001-minimal-agent/`、`specs/002-context-governance/`、`specs/003-context-session-summary/`、`specs/STATUS.md`、`agent-lab/agentlab/loop.py`、`agent-lab/agentlab/artifacts.py`、`agent-lab/agentlab/context_budget.py`、`agent-lab/agentlab/summaries.py`
 > 使用方式：本文保留 001 时期的讨论、主流做法与后续候选拆解；002 与 003 已按 SDD 完成并通过测试验证，004 已实现并完成验证、待用户验收（结果见第 8 节）。后续从第 7 节候选 005 起继续按 SDD 立项，候选编号与状态以 `specs/STATUS.md` 为准。
 
 ## 1. 结论摘要
@@ -175,7 +175,7 @@
 
 - `state` dump/load、会话存储与刷新恢复；解决网页 history 仅在浏览器内存、超过 400 条或 1MB 上限的问题。
 - 可复用 003 已落地的 `state.summaries` 与 `summaries` 表，避免每个请求重算摘要；原文仍可从 artifact/trace 追溯。
-- 边界与市场对照：见 `docs/state-and-memory.md`（005 是会话状态持久化，不是 L3 长期记忆）。
+- 边界与市场对照：见 `docs/design/state-and-memory.md`（005 是会话状态持久化，不是 L3 长期记忆）。
 
 ### 候选 006：SSE 流式推送过程事件
 
@@ -190,7 +190,7 @@
 - SQLite + FTS5 全文检索先行；表：sessions、messages、artifacts、summaries、facts、pointers；摘要和事实可追溯到原文。
 - 确有模糊语义检索需求再加 embedding/向量库（第三方依赖届时再评估）；处理实体/事实去重、过期、冲突、权限与隐私。
 - 适用场景：跨会话记忆、长期助手、超大知识库；单会话编码 Agent 先用 L1/L2 足够。
-- 与 005 的分层边界及市场记忆形态：见 `docs/state-and-memory.md`。
+- 与 005 的分层边界及市场记忆形态：见 `docs/design/state-and-memory.md`。
 
 ## 8. 002 / 003 决议与落地结果
 
@@ -242,5 +242,5 @@
 - 2026-12-21 002 收尾补强：Git 基线 + `.gitignore`；新增宪章条款台账与 2/3/6 延后豁免边界；`scripts/test.cmd` 一键验证；运行产物保留策略与脱敏 E2E 证据摘要；候选清单统一为 003（L2b）、004（审批与治理）、005（状态持久化）、006（SSE）、007（artifact/trace 归档）、008（L3）。
 - 2026-12-22 003 落地回写：记录 003 六项决议、实现细节与离线/真实模型/浏览器验证结果；003 标 done，候选清单转为 004+（004 建议优先）。
 - 2026-12-23 004 落地回写：记录审批治理、幂等与审计实现、79 项离线测试、真实模型 CLI 编码闭环与真实浏览器审批闭环；004 保持 in_progress（任务全勾，待用户验收）。
-- 2026-12-22 专题补充：新增 `docs/state-and-memory.md`（005/008 边界与市场记忆分层）与 `docs/agent-landscape.md`（001–003 市场对标与差距清单）；候选 005/008 加边界链接，候选编号与排期仍以 `specs/STATUS.md` 为准。
+- 2026-12-22 专题补充：新增 `docs/design/state-and-memory.md`（005/008 边界与市场记忆分层）与 `docs/research/agent-landscape.md`（001–003 市场对标与差距清单）；候选 005/008 加边界链接，候选编号与排期仍以 `specs/STATUS.md` 为准。
 

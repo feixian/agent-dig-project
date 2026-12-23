@@ -2,7 +2,7 @@
 
 状态：done 附件（与 spec/plan/tasks 同步维护）
 最后更新：2026-12-22
-关联：`specs/003-context-session-summary/spec.md`（要什么/怎么验收）、`docs/context-management.md` 第 7 节候选 003
+关联：`specs/003-context-session-summary/spec.md`（要什么/怎么验收）、`docs/design/context-management.md` 第 7 节候选 003
 定位：本文记录本阶段的 **Why**——解决的问题、设计思考点、取舍与边界；接口与验收以 spec 为准，实施步骤以 plan/tasks 为准。
 
 ## 1. 一句话 Why
@@ -100,7 +100,7 @@
 - **Why（为什么做/为什么这样做）**：本文 `rationale.md`
 - **What（要什么、怎么验收）**：`spec.md`
 - **How（模块/接口/文件/任务）**：`plan.md`（模块/接口/流程/风险）与 `tasks.md`（T1–T9 与验收证据）
-- **设计输入（非正式）**：`docs/context-management.md` 第 7 节候选 003；候选编号与状态以 `specs/STATUS.md` 为准
+- **设计输入（非正式）**：`docs/design/context-management.md` 第 7 节候选 003；候选编号与状态以 `specs/STATUS.md` 为准
 
 ## 7. 变更记录
 

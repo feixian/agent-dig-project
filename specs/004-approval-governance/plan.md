@@ -54,7 +54,7 @@ tool_call (write_file / bash)
 | `agent-lab/app.py` | CLI 审批提示 |
 | `agent-lab/tests/test_governance.py` | 新增离线验收测试（声明 / 模式 / 审批 / 幂等 / scope / 台账 / Web / CLI 提示） |
 | `agent-lab/tests/test_loop.py` | 既有 write/bash 机械测试改用显式 `approval_mode=auto`（避免与默认审批语义混淆） |
-| `docs/architecture.md`、`docs/context-management.md`、`agent-lab/README.md`、`specs/STATUS.md` | 文档、台账与证据 |
+| `docs/architecture.md`、`docs/design/context-management.md`、`agent-lab/README.md`、`specs/STATUS.md` | 文档、台账与证据 |
 
 ## 5. 风险与缓解
 

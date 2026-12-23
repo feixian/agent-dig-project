@@ -2,7 +2,7 @@
 
 状态：done（用户 2026-12-21 确认按默认方案推进；T1–T8 已完成，AC1–AC8 已通过离线测试、编译与真实模型/浏览器验证，证据见 tasks.md）
 最后更新：2026-12-21
-依赖：001 已 done；设计输入见 `docs/context-management.md`
+依赖：001 已 done；设计输入见 `docs/design/context-management.md`
 
 ## 1. 目标
 
@@ -54,6 +54,6 @@
 | Q6 | 验收评估 | 单测 + 长任务真实模型（5 文件追问被压缩内容）+ 浏览器实测；对比压缩字符数/回答正确性 |
 
 ## 6. 变更记录
-- 2026-12-21 初稿并 approved：基于 `docs/context-management.md` 第 7 节候选 002 与第 8 节待确认项，用户确认按默认方案推进、要求完成必须经测试验证达到预设要求
+- 2026-12-21 初稿并 approved：基于 `docs/design/context-management.md` 第 7 节候选 002 与第 8 节待确认项，用户确认按默认方案推进、要求完成必须经测试验证达到预设要求
 - 2026-12-21 实现与验证完成并标 done：T1–T8 全部完成；离线 38 测试、全量 py_compile、JS 语法检查、真实模型 5 文件长任务与浏览器端到端验证全部通过；实现细化见 tasks.md（read_tool_result 自身 result_id 与 source_result_id 分离）
 

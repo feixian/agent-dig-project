@@ -48,7 +48,7 @@ loop.run(task, model, history, max_steps, artifact_store, token_counter, summary
 | `agent-lab/tests/test_openai_compat.py` | 扩展无 tools 请求体不发送 `tools`/`tool_choice` 的断言 |
 | `agent-lab/tests/test_webapp.py` | 扩展 API 返回 L2b 事件与网页字段测试 |
 | `specs/003-context-session-summary/` | 回写 spec/plan/tasks/rationale 与脱敏端到端证据 |
-| 文档 | `specs/STATUS.md`、`docs/architecture.md`、`docs/context-management.md`、根/子目录 README |
+| 文档 | `specs/STATUS.md`、`docs/architecture.md`、`docs/design/context-management.md`、根/子目录 README |
 
 ## 3. 接口与数据结构
 

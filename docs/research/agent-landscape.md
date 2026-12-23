@@ -2,7 +2,7 @@
 
 > 状态：design-note / 评估输入（非正式，不替代 `specs/STATUS.md` 与阶段 spec）
 > 日期：2026-12-23
-> 关联：`docs/context-management.md`、`docs/state-and-memory.md`、`docs/architecture.md`、`specs/STATUS.md`
+> 关联：`docs/design/context-management.md`、`docs/design/state-and-memory.md`、`docs/architecture.md`、`specs/STATUS.md`
 > 定位：以 001–004 的实际落地结果为准，对照主流编码 Agent / Agent 框架的公开机制，梳理优势、差距，并把差距映射到现有 005–008 或列为未排期 backlog。
 > 口径说明：市场机制来自公开资料与常见实现模式的归纳，阈值/字段/产品形态随版本变化；本项目现状以代码、测试与 `specs/*/tasks.md` 证据为准；候选编号与排期以 `specs/STATUS.md` 为准。
 
@@ -37,7 +37,7 @@
 | L2b 会话摘要 | Claude Code `/compact`、Codex compaction、OpenCode summary | 8 字段摘要 + identifier 保留率断言 + 原文快照 + 降级 + 缓存 | 对齐，可验证性/降级更强 |
 | Token 计数与预算 | 真实 tokenizer / API usage；覆盖 system+tools+输出预留；关注 prompt caching 前缀稳定 | 启发式 `heuristic-v1`；覆盖 system/tools/消息/预留；未做 prompt caching 感知 | 方向对，精度与缓存友好度落后（backlog） |
 | 权限/沙箱/审批 | Claude Code permission modes + hooks；Codex CLI OS 级沙箱（如 Seatbelt/Landlock）；写操作审批 | 004 已实现待验收：TOOL_POLICIES + ApprovalGovernor（默认 ask、会话授权、显式 auto/deny）+ 幂等/审计台账；`bash` 仍无 OS 沙箱 | 执行层审批与幂等已对齐；OS 沙箱仍是上线差距（后续增强） |
-| 会话持久化 | LangGraph checkpointer；Agents SDK Sessions；Claude Code/Codex resume | trace/artifacts/summaries 已落盘；会话 state 在内存，刷新丢 history | 落后（005；边界见 `docs/state-and-memory.md`） |
+| 会话持久化 | LangGraph checkpointer；Agents SDK Sessions；Claude Code/Codex resume | trace/artifacts/summaries 已落盘；会话 state 在内存，刷新丢 history | 落后（005；边界见 `docs/design/state-and-memory.md`） |
 | Subagent / 上下文隔离 | Claude Code Task、Codex 多 agent、OpenCode task | 未做（L2c 候选） | 落后（backlog） |
 | 代码库上下文选择 | Cursor 代码索引；Aider repo map | 模型靠 `list_dir`/`read_file` 自己挑 | 落后（backlog） |
 | 长期记忆 | ChatGPT Memory、Claude memory tool、Mem0/Zep/Letta；编码 Agent 多用 AGENTS.md/CLAUDE.md + repo map | `AGENTS.md` 已有；L3 候选 008 未立项 | 编码场景符合主流（按需，不急于做） |
@@ -81,9 +81,9 @@
 
 ## 7. 相关文档
 
-- 上下文治理 L0–L3、004 落地与 005+ 候选：`docs/context-management.md`
-- 会话持久化 vs 记忆分层：`docs/state-and-memory.md`
-- 自主执行、沙箱与阶段验收节奏：`docs/autonomy-and-safety.md`
+- 上下文治理 L0–L3、004 落地与 005+ 候选：`docs/design/context-management.md`
+- 会话持久化 vs 记忆分层：`docs/design/state-and-memory.md`
+- 自主执行、沙箱与阶段验收节奏：`docs/design/autonomy-and-safety.md`
 - 架构与模块：`docs/architecture.md`
 - 进度看板与候选编号：`specs/STATUS.md`
 - 术语底线：`agent-system/00-foundations/glossary.md`
@@ -92,4 +92,4 @@
 
 - 2026-12-22 初稿：基于 001–003 落地结果与公开市场机制整理对标表、优势、差距清单与目标定位；差距映射到现有 004–008 或列为未排期 backlog，不改变 STATUS 的候选编号与顺序。
 - 2026-12-23 同步 004 落地状态：审批/幂等/执行层 scope 已实现并验证（待验收），离线测试口径更新为 79；OS 沙箱与无人值守策略仍列为后续边界。
-- 2026-12-23 补充自主执行与安全边界讨论链接：市场多策略收敛、分支与沙箱边界、个人项目 human-on-the-loop 与阶段验收节奏见 `docs/autonomy-and-safety.md`。
+- 2026-12-23 补充自主执行与安全边界讨论链接：市场多策略收敛、分支与沙箱边界、个人项目 human-on-the-loop 与阶段验收节奏见 `docs/design/autonomy-and-safety.md`。

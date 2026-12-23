@@ -2,7 +2,7 @@
 
 > 状态：design-note（非正式设计输入，不替代 `specs/STATUS.md`、阶段 spec 或 `specs/constitution.md`）
 > 日期：2026-12-23
-> 关联：`docs/agent-landscape.md`、`docs/context-management.md`、`docs/state-and-memory.md`、`docs/architecture.md`、`specs/004-approval-governance/`、`specs/STATUS.md`
+> 关联：`docs/research/agent-landscape.md`、`docs/design/context-management.md`、`docs/design/state-and-memory.md`、`docs/architecture.md`、`specs/004-approval-governance/`、`specs/STATUS.md`
 > 定位：沉淀 2026-12-23 关于“审批/策略/沙箱/审计是否为必备能力、新分支/独立仓库能否替代沙箱、个人项目如何做无人值守、阶段验收如何减少人工等待”的讨论。候选编号与排期仍以 `specs/STATUS.md` 为准。
 
 ## 1. 结论摘要
@@ -140,9 +140,9 @@
 
 ## 9. 关联文档
 
-- 市场对标与差距清单：`docs/agent-landscape.md`
-- 上下文与工具输出治理：`docs/context-management.md`
-- 会话持久化与记忆分层：`docs/state-and-memory.md`
+- 市场对标与差距清单：`docs/research/agent-landscape.md`
+- 上下文与工具输出治理：`docs/design/context-management.md`
+- 会话持久化与记忆分层：`docs/design/state-and-memory.md`
 - 架构与运行时：`docs/architecture.md`
 - 004 正式规格与证据：`specs/004-approval-governance/`
 - 唯一进度与候选口径：`specs/STATUS.md`

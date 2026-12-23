@@ -15,7 +15,7 @@
 - [x] **T7 Web 审批 API + 前端**（AC3 Web）：/api/approvals 列表与决定提交、/api/config 新字段、/api/chat 注入审批器；前端轮询、审批卡片、过程追踪事件与策略横幅。验收：Web 单测 + 真实浏览器审批卡片与放行闭环。
 - [x] **T8 CLI 审批提示**（AC3 CLI）：交互式提示允许一次 / 会话始终允许 / 拒绝；EOF / 中断拒绝。验收：单测对提示函数 + 真实模型 CLI 审批闭环。
 - [x] **T9 全量测试与真实/浏览器验收**（AC8）：scripts\test.cmd 全量通过；既有 55 项不回退；真实模型编码闭环；浏览器验证 0 错误。验收：命令与输出摘要见下。
-- [x] **T10 文档与台账**（AC9）：更新 agent-lab/README.md、docs/architecture.md、docs/context-management.md、specs/STATUS.md（条款 2/3/6/4 状态与证据）；spec/rationale 状态同步。验收：文档变更可查。
+- [x] **T10 文档与台账**（AC9）：更新 agent-lab/README.md、docs/architecture.md、docs/design/context-management.md、specs/STATUS.md（条款 2/3/6/4 状态与证据）；spec/rationale 状态同步。验收：文档变更可查。
 
 ## 验证记录
 

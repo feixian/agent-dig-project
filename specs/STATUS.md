@@ -26,7 +26,7 @@
 - 压缩策略：工具结果总字符 > `TOOL_RESULT_BUDGET_CHARS`（默认 12000）且条数 > `KEEP_RECENT_TOOL_RESULTS`（默认 3）才触发；保留最近 N 条完整；钉住最近一条错误/拒绝结果与最近一条 write_file 结果；旧结果生成类型感知预览（≤`OLD_TOOL_RESULT_MAX_CHARS`=360），仅当信封更短才替换；无 result_id 旧历史降级为前缀预览
 - 原文保护：`state.messages` 与 trace 始终保存完整结果；只替换发给模型的副本；`input_preview` 标注压缩与类型化预览字段
 - 测试与真实验收：全量 **38 tests — OK**（`scripts\test.cmd` 实测）；全部 Python 编译通过；真实 `deepseek-flash` 5 文件长任务 7 步完成，预算 12000 下第 5 步起压缩，模型调用 `read_tool_result` 回读 `res_138b25b0aa25` 后正确回答 `NEEDLE_7Q9-ORBIT-4821`；trace `agent-lab/traces/web-20261221-140500-627522.jsonl` 与 SQLite 对账一致（脱敏摘要见 `specs/002-context-governance/evidence/e2e-summary.json`）；浏览器控制台 0 错误
-- 文档：`specs/002-context-governance/{spec,plan,tasks}.md`、`docs/architecture.md`、`docs/context-management.md`、根 `README.md`、`agent-lab/README.md`
+- 文档：`specs/002-context-governance/{spec,plan,tasks}.md`、`docs/architecture.md`、`docs/design/context-management.md`、根 `README.md`、`agent-lab/README.md`
 
 ## 003 交付物
 
@@ -36,7 +36,7 @@
 - 摘要与恢复：8 字段结构化摘要（goal/constraints/confirmed_facts/files/decisions/todos/open_questions/recent_errors）；确定性 references 记录消息区间、`result_id` 列表、路径/错误码/关键数字/关键标记；identifier 保留率自动校验；`summaries` 表保存摘要 JSON、原文快照、token 估算与模型名；失败/超时/非法格式/摘要不更短均降级 L2a 并记录原因
 - 可观测性：`context_policy` / `context_budget` / `l2b` / `input_preview.summary_injected` 全覆盖；网页显示触发线、输出预留、摘要前后 token、覆盖区间、`summary_id`、保留项、摘要调用统计、保留率与降级原因
 - 测试与真实验收：`scripts\test.cmd` → **Ran 55 tests in 8.457s — OK**（002 原 38 项 + 003 新增 17 项）；`py_compile` 与内联 JS 语法通过；真实 `deepseek-flash` 4 轮 E2E：第 3 轮触发 L2b（覆盖消息 `[1, 8)`，预算 10185 → 9165，`saved_tokens=1020`，identifier 13/13 保留），第 4 轮 `read_tool_result` 两次 `ok` 回读确认第 55 行 `NEEDLE_7Q9-ORBIT-4821` 与第 56 行 `status=NOT_FOUND critical_number=4821`，缓存复用（`reused_cache`）生效；脱敏证据见 `specs/003-context-session-summary/evidence/e2e-summary.json`；浏览器实测 3 轮，控制台 0 错误
-- 文档：`specs/003-context-session-summary/{rationale,spec,plan,tasks}.md`、`docs/architecture.md`、`docs/context-management.md`、`docs/context-flow.md`（机制图解导读）、根 `README.md`、`agent-lab/README.md`
+- 文档：`specs/003-context-session-summary/{rationale,spec,plan,tasks}.md`、`docs/architecture.md`、`docs/design/context-management.md`、`docs/design/context-flow.md`（机制图解导读）、根 `README.md`、`agent-lab/README.md`
 
 ## 004 交付物
 
@@ -44,7 +44,7 @@
 - 权限与审批：5 个工具统一治理声明（access / scope / approval / timeout / 输出上限 / max_retries）；默认 `ask`，write_file / bash 逐次审批并支持同任务内 `allow_session`；显式 `auto` / `deny`；无 approver fail closed；审批超时默认 300s（1–3600）按拒绝处理；文件路径在审批前执行工作区 scope 校验，bash 固定工作区 cwd
 - 幂等与审计：write / exec 可选显式幂等键或按 run_id + tool + call_id 派生；同 key 同参数重放首次结果（不二次执行、不二次审批），同 key 不同参数返回 IDEMPOTENCY_CONFLICT；SQLite approvals / idempotency 台账与 trace approval 事件可对账
 - 测试与真实验收：`scripts\test.cmd` → **Ran 79 tests in 12.425s — OK**（001–003 原 55 项无回退 + 004 新增 24 项）；10 个 Python 文件编译通过、内联 JS 语法通过；真实 `deepseek-flash` CLI `ask` 编码闭环完成 list_dir → write calc.py/test_calc.py → bash 跑 unittest（Ran 2 tests / OK）；真实浏览器页面完成审批卡片 → 点击本会话始终允许 → 3 步完成，工作区 `web_e2e.txt` 实读 `WEB_OK`、SQLite 台账对账一致、控制台 0 错误；脱敏摘要见 `specs/004-approval-governance/evidence/e2e-summary.json`
-- 文档：`specs/004-approval-governance/{rationale,spec,plan,tasks}.md`、`agent-lab/README.md`、`docs/architecture.md`、`docs/context-management.md`、根 `README.md`、本看板
+- 文档：`specs/004-approval-governance/{rationale,spec,plan,tasks}.md`、`agent-lab/README.md`、`docs/architecture.md`、`docs/design/context-management.md`、根 `README.md`、本看板
 
 ## 宪章条款落地台账
 
@@ -77,8 +77,8 @@
 
 ## 设计输入（非正式 spec）
 
-- `docs/context-management.md`：上下文与工具输出治理分析（协议层/运行层区别、L0–L3 主流做法、001–004 完成度与落地结果、005–008 任务草案；候选编号与状态以本看板为准）
-- `docs/context-flow.md`：上下文流转与压缩机制图解导读（完整底稿 `state.messages` vs 临时 `model_messages`、L2a/L2b 对照与触发条件、`result_id` 与 `read_tool_result` 本地回读闭环、网页过程追踪字段对照、常见误解与边界）
-- `docs/state-and-memory.md`：会话状态持久化（005）与 L3 长期记忆（008）的边界、三层记忆模型与市场会话/记忆产品对照（非正式；Context/State/Memory 的 canonical 定义在 `agent-system/00-foundations/glossary.md`）
-- `docs/agent-landscape.md`：001–004 与市场编码 Agent / Agent 框架的对标、优势与差距清单（差距映射到 005–008、后续安全增强或未排期 backlog；候选编号与排期以本看板为准）
-- `docs/autonomy-and-safety.md`：审批/策略/沙箱/审计四类基础能力、分支 vs 沙箱、个人项目 human-on-the-loop 无人值守与阶段验收节奏讨论（非正式；不改变当前阶段与候选编号）
+- `docs/design/context-management.md`：上下文与工具输出治理分析（协议层/运行层区别、L0–L3 主流做法、001–004 完成度与落地结果、005–008 任务草案；候选编号与状态以本看板为准）
+- `docs/design/context-flow.md`：上下文流转与压缩机制图解导读（完整底稿 `state.messages` vs 临时 `model_messages`、L2a/L2b 对照与触发条件、`result_id` 与 `read_tool_result` 本地回读闭环、网页过程追踪字段对照、常见误解与边界）
+- `docs/design/state-and-memory.md`：会话状态持久化（005）与 L3 长期记忆（008）的边界、三层记忆模型与市场会话/记忆产品对照（非正式；Context/State/Memory 的 canonical 定义在 `agent-system/00-foundations/glossary.md`）
+- `docs/research/agent-landscape.md`：001–004 与市场编码 Agent / Agent 框架的对标、优势与差距清单（差距映射到 005–008、后续安全增强或未排期 backlog；候选编号与排期以本看板为准）
+- `docs/design/autonomy-and-safety.md`：审批/策略/沙箱/审计四类基础能力、分支 vs 沙箱、个人项目 human-on-the-loop 无人值守与阶段验收节奏讨论（非正式；不改变当前阶段与候选编号）
