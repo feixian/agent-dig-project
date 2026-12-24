@@ -24,6 +24,7 @@ from agentlab.loop import run
 INDEX_HTML = HERE / 'agentlab' / 'web' / 'index.html'
 MAX_BODY_BYTES = 1024 * 1024
 MAX_HISTORY_ITEMS = 400
+MAX_APPROVAL_DECISIONS = 256
 APPROVAL_CHOICES = ('allow_once', 'allow_session', 'deny')
 
 
@@ -38,7 +39,12 @@ class WebApprovalBroker:
     def create_approver(self):
         def approver(request):
             approval_id = request.get('approval_id')
-            entry = {'request': dict(request), 'event': threading.Event(), 'decision': None}
+            entry = {
+                'request': dict(request),
+                'event': threading.Event(),
+                'decision': None,
+                'cancelled': False,
+            }
             with self._lock:
                 self._pending[approval_id] = entry
             raw_timeout = request.get('timeout_seconds')
@@ -47,12 +53,26 @@ class WebApprovalBroker:
             except (TypeError, ValueError):
                 timeout_seconds = float(config.approval_timeout_seconds())
             try:
-                if not entry['event'].wait(timeout=max(0.01, timeout_seconds)):
+                if not entry['event'].wait(timeout=max(0.01, timeout_seconds + 1.0)):
+                    return 'timeout'
+                if entry.get('cancelled'):
                     return 'timeout'
                 return entry['decision'] or 'deny'
             finally:
                 with self._lock:
                     self._pending.pop(approval_id, None)
+
+        def cancel(approval_id):
+            with self._lock:
+                entry = self._pending.get(approval_id)
+                if entry is None:
+                    return
+                if entry['decision'] is None:
+                    entry['cancelled'] = True
+                    self._pending.pop(approval_id, None)
+                    entry['event'].set()
+
+        approver.cancel = cancel
         return approver
 
     def pending(self) -> list:
@@ -72,10 +92,14 @@ class WebApprovalBroker:
                 if previous is not None:
                     return 200, {'ok': True, 'approval_id': approval_id, 'decision': previous, 'idempotent_replay': True}
                 return 404, {'error': 'NOT_FOUND', 'message': '没有待审批请求：' + str(approval_id)}
+            if entry.get('cancelled'):
+                return 404, {'error': 'NOT_FOUND', 'message': '审批请求已超时或取消：' + str(approval_id)}
             if entry['decision'] is not None:
                 return 200, {'ok': True, 'approval_id': approval_id, 'decision': entry['decision'], 'idempotent_replay': True}
             entry['decision'] = value
             self._decisions[approval_id] = value
+            while len(self._decisions) > MAX_APPROVAL_DECISIONS:
+                self._decisions.pop(next(iter(self._decisions)))
             entry['event'].set()
         return 200, {'ok': True, 'approval_id': approval_id, 'decision': value}
 

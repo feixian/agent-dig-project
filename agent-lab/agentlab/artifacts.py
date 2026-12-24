@@ -7,7 +7,7 @@ import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 RESULT_ID_PATTERN = re.compile(r'^res_[0-9a-f]{12}$')
@@ -24,6 +24,60 @@ def _error(code: str, message: str) -> dict:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _approval_row(row) -> dict:
+    return {
+        'approval_id': row['approval_id'],
+        'result_id': row['result_id'],
+        'created_at': row['created_at'],
+        'decided_at': row['decided_at'],
+        'step': row['step'],
+        'call_id': row['call_id'],
+        'tool': row['tool'],
+        'args': json.loads(row['args_json']),
+        'decision': row['decision'],
+        'decision_source': row['decision_source'],
+        'status': row['status'],
+        'latency_ms': row['latency_ms'],
+    }
+
+
+def _idempotency_row(row) -> dict:
+    try:
+        result = json.loads(row['result_json']) if row['result_json'] else {}
+    except (TypeError, ValueError):
+        result = {}
+    return {
+        'key': row['key'],
+        'created_at': row['created_at'],
+        'run_id': row['run_id'],
+        'step': row['step'],
+        'call_id': row['call_id'],
+        'tool': row['tool'],
+        'args_digest': row['args_digest'],
+        'status': row['status'],
+        'state': row['state'] or 'completed',
+        'state_detail': row['state_detail'],
+        'owner_token': row['owner_token'],
+        'lease_expires_at': row['lease_expires_at'],
+        'updated_at': row['updated_at'],
+        'result_id': row['result_id'],
+        'result': result,
+        'replay_count': row['replay_count'],
+    }
+
+
+def _lease_expired(value, now: datetime) -> bool:
+    if not isinstance(value, str) or not value:
+        return True
+    try:
+        deadline = datetime.fromisoformat(value)
+    except ValueError:
+        return True
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    return deadline <= now
 
 
 class ArtifactStore:
@@ -71,6 +125,7 @@ class ArtifactStore:
                 '''
                 CREATE TABLE IF NOT EXISTS approvals (
                   approval_id TEXT PRIMARY KEY,
+                  result_id TEXT,
                   created_at TEXT NOT NULL,
                   decided_at TEXT,
                   step INTEGER,
@@ -97,7 +152,12 @@ class ArtifactStore:
                   status TEXT,
                   result_id TEXT,
                   result_json TEXT NOT NULL,
-                  replay_count INTEGER NOT NULL DEFAULT 0
+                  replay_count INTEGER NOT NULL DEFAULT 0,
+                  state TEXT NOT NULL DEFAULT 'completed',
+                  owner_token TEXT,
+                  updated_at TEXT,
+                  lease_expires_at TEXT,
+                  state_detail TEXT
                 )
                 '''
             )
@@ -118,6 +178,18 @@ class ArtifactStore:
                 )
                 '''
             )
+            self._ensure_column(conn, 'approvals', 'result_id', 'TEXT')
+            self._ensure_column(conn, 'idempotency', 'state', "TEXT NOT NULL DEFAULT 'completed'")
+            self._ensure_column(conn, 'idempotency', 'owner_token', 'TEXT')
+            self._ensure_column(conn, 'idempotency', 'updated_at', 'TEXT')
+            self._ensure_column(conn, 'idempotency', 'lease_expires_at', 'TEXT')
+            self._ensure_column(conn, 'idempotency', 'state_detail', 'TEXT')
+
+    @staticmethod
+    def _ensure_column(conn, table: str, column: str, ddl: str) -> None:
+        existing = {row['name'] for row in conn.execute('PRAGMA table_info(' + table + ')')}
+        if column not in existing:
+            conn.execute('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + ddl)
 
     def new_result_id(self) -> str:
         return 'res_' + uuid.uuid4().hex[:12]
@@ -303,10 +375,21 @@ class ArtifactStore:
         decision_source: str,
         status: str,
         latency_ms: int = 0,
+        result_id: str | None = None,
+        created_at: str | None = None,
+        decided_at: str | None = None,
     ) -> None:
         if not isinstance(approval_id, str) or not APPROVAL_ID_PATTERN.fullmatch(approval_id):
             raise ValueError('approval_id 格式不合法')
-        now = _now()
+        if result_id is not None and (
+            not isinstance(result_id, str) or not RESULT_ID_PATTERN.fullmatch(result_id)
+        ):
+            raise ValueError('result_id 格式不合法')
+        for label, value in (('created_at', created_at), ('decided_at', decided_at)):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(label + ' 必须是非空时间字符串')
+        decided = decided_at or _now()
+        created = created_at or decided
         args_json = json.dumps(args if args is not None else {}, ensure_ascii=False)
         try:
             latency = int(latency_ms or 0)
@@ -316,11 +399,11 @@ class ArtifactStore:
             conn.execute(
                 '''
                 INSERT OR REPLACE INTO approvals
-                  (approval_id, created_at, decided_at, step, call_id, tool, args_json,
+                  (approval_id, result_id, created_at, decided_at, step, call_id, tool, args_json,
                    decision, decision_source, status, latency_ms)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''',
-                (approval_id, now, now, step, call_id, tool, args_json,
+                (approval_id, result_id, created, decided, step, call_id, tool, args_json,
                  decision, decision_source, status, latency),
             )
 
@@ -334,19 +417,19 @@ class ArtifactStore:
             ).fetchone()
         if row is None:
             return None
-        return {
-            'approval_id': row['approval_id'],
-            'created_at': row['created_at'],
-            'decided_at': row['decided_at'],
-            'step': row['step'],
-            'call_id': row['call_id'],
-            'tool': row['tool'],
-            'args': json.loads(row['args_json']),
-            'decision': row['decision'],
-            'decision_source': row['decision_source'],
-            'status': row['status'],
-            'latency_ms': row['latency_ms'],
-        }
+        return _approval_row(row)
+
+    def get_approval_by_result_id(self, result_id: str) -> dict | None:
+        if not isinstance(result_id, str) or not RESULT_ID_PATTERN.fullmatch(result_id):
+            return None
+        with self._connection() as conn:
+            row = conn.execute(
+                'SELECT * FROM approvals WHERE result_id = ? ORDER BY created_at DESC LIMIT 1',
+                (result_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return _approval_row(row)
 
     def get_idempotency(self, key: str) -> dict | None:
         if not isinstance(key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):
@@ -358,21 +441,9 @@ class ArtifactStore:
             ).fetchone()
         if row is None:
             return None
-        return {
-            'key': row['key'],
-            'created_at': row['created_at'],
-            'run_id': row['run_id'],
-            'step': row['step'],
-            'call_id': row['call_id'],
-            'tool': row['tool'],
-            'args_digest': row['args_digest'],
-            'status': row['status'],
-            'result_id': row['result_id'],
-            'result': json.loads(row['result_json']),
-            'replay_count': row['replay_count'],
-        }
+        return _idempotency_row(row)
 
-    def save_idempotency(
+    def claim_idempotency(
         self,
         key: str,
         *,
@@ -381,28 +452,147 @@ class ArtifactStore:
         call_id,
         tool: str,
         args_digest: str,
-        status: str,
-        result_id: str,
-        result: dict,
-    ) -> None:
+        lease_seconds: float = 360.0,
+    ) -> dict:
         if not isinstance(key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):
             raise ValueError('idempotency key 格式不合法')
         if not isinstance(args_digest, str) or not args_digest:
             raise ValueError('args_digest 不能为空')
+        try:
+            lease = float(lease_seconds)
+        except (TypeError, ValueError):
+            raise ValueError('lease_seconds 必须是数值')
+        if lease <= 0:
+            raise ValueError('lease_seconds 必须大于 0')
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        lease_until = (now_dt + timedelta(seconds=lease)).isoformat()
+        owner_token = uuid.uuid4().hex
+        with self._connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute(
+                'SELECT * FROM idempotency WHERE key = ?',
+                (key,),
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    '''
+                    INSERT INTO idempotency
+                      (key, created_at, run_id, step, call_id, tool, args_digest,
+                       status, result_id, result_json, replay_count,
+                       state, owner_token, updated_at, lease_expires_at, state_detail)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, '{}', 0,
+                            'pending', ?, ?, ?, NULL)
+                    ''',
+                    (key, now, run_id, step, call_id, tool, args_digest,
+                     owner_token, now, lease_until),
+                )
+                return {
+                    'outcome': 'claimed',
+                    'key': key,
+                    'owner_token': owner_token,
+                    'lease_expires_at': lease_until,
+                }
+            if row['args_digest'] != args_digest:
+                return {'outcome': 'conflict', 'key': key}
+            state = row['state'] or 'completed'
+            if state == 'pending':
+                if _lease_expired(row['lease_expires_at'], now_dt):
+                    conn.execute(
+                        '''
+                        UPDATE idempotency
+                           SET state = 'unknown', state_detail = 'lease_expired',
+                               owner_token = NULL, lease_expires_at = NULL, updated_at = ?
+                         WHERE key = ? AND state = 'pending'
+                        ''',
+                        (now, key),
+                    )
+                    return {'outcome': 'unknown', 'key': key, 'reason': 'lease_expired'}
+                return {
+                    'outcome': 'in_progress',
+                    'key': key,
+                    'lease_expires_at': row['lease_expires_at'],
+                }
+            if state == 'completed':
+                replay_count = int(row['replay_count'] or 0) + 1
+                conn.execute(
+                    'UPDATE idempotency SET replay_count = ?, updated_at = ? WHERE key = ?',
+                    (replay_count, now, key),
+                )
+                data = _idempotency_row(row)
+                data['replay_count'] = replay_count
+                return {'outcome': 'replay', 'key': key, 'row': data}
+            if state == 'unknown':
+                return {
+                    'outcome': 'unknown',
+                    'key': key,
+                    'reason': row['state_detail'] or 'unknown',
+                }
+            return {'outcome': 'unknown', 'key': key, 'reason': 'invalid_state'}
+
+    def complete_idempotency(
+        self,
+        key: str,
+        owner_token: str,
+        *,
+        status: str,
+        result_id: str,
+        result: dict,
+    ) -> bool:
+        if not isinstance(key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):
+            raise ValueError('idempotency key 格式不合法')
+        if not isinstance(owner_token, str) or not owner_token:
+            raise ValueError('owner_token 不能为空')
+        if not isinstance(result_id, str) or not RESULT_ID_PATTERN.fullmatch(result_id):
+            raise ValueError('result_id 格式不合法')
         if not isinstance(result, dict):
             raise TypeError('result 必须是字典')
         result_json = json.dumps(result, ensure_ascii=False)
+        now = _now()
         with self._connection() as conn:
-            conn.execute(
+            conn.execute('BEGIN IMMEDIATE')
+            cursor = conn.execute(
                 '''
-                INSERT OR IGNORE INTO idempotency
-                  (key, created_at, run_id, step, call_id, tool, args_digest,
-                   status, result_id, result_json, replay_count)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                UPDATE idempotency
+                   SET state = 'completed', status = ?, result_id = ?, result_json = ?,
+                       updated_at = ?, owner_token = NULL, lease_expires_at = NULL,
+                       state_detail = NULL
+                 WHERE key = ? AND owner_token = ? AND state = 'pending'
                 ''',
-                (key, _now(), run_id, step, call_id, tool, args_digest,
-                 status, result_id, result_json),
+                (status, result_id, result_json, now, key, owner_token),
             )
+            return cursor.rowcount == 1
+
+    def mark_idempotency_unknown(self, key: str, owner_token: str, *, reason: str = '') -> bool:
+        if not isinstance(key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):
+            raise ValueError('idempotency key 格式不合法')
+        if not isinstance(owner_token, str) or not owner_token:
+            raise ValueError('owner_token 不能为空')
+        with self._connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            cursor = conn.execute(
+                '''
+                UPDATE idempotency
+                   SET state = 'unknown', state_detail = ?, updated_at = ?,
+                       owner_token = NULL, lease_expires_at = NULL
+                 WHERE key = ? AND owner_token = ? AND state = 'pending'
+                ''',
+                (str(reason or 'unknown'), _now(), key, owner_token),
+            )
+            return cursor.rowcount == 1
+
+    def release_idempotency(self, key: str, owner_token: str) -> bool:
+        if not isinstance(key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):
+            raise ValueError('idempotency key 格式不合法')
+        if not isinstance(owner_token, str) or not owner_token:
+            raise ValueError('owner_token 不能为空')
+        with self._connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            cursor = conn.execute(
+                "DELETE FROM idempotency WHERE key = ? AND owner_token = ? AND state = 'pending'",
+                (key, owner_token),
+            )
+            return cursor.rowcount == 1
 
     def record_idempotency_replay(self, key: str) -> int:
         if not isinstance(key, str) or not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):

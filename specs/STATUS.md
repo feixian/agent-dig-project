@@ -8,7 +8,7 @@
 | 001 | 最小可用 Agent（真实大模型 + 工具 + 过程追踪 + 输出/上下文控制） | done | done | done | done（T1–T13 全 [x]） | 用户 2026-12-21 确认收口；CLI + 网页对话 + 过程追踪 + 可调预算/继续执行 + 可见决策链 + 工具输出上限 + 旧结果压缩；26 个离线测试通过 |
 | 002 | 上下文与工具结果治理（L1 完整化 + L2a 升级） | done | done | done | done（T1–T8 全 [x]） | SQLite artifact 落盘 + result_id + read_tool_result 分页回读 + 预算触发压缩 + 钉住最近错误/写入 + 类型感知预览 + 网页透明展示；38 个离线测试 + 真实模型/浏览器 E2E 通过 |
 | 003 | 会话级摘要与上下文窗口预算（L2b） | done | done | done | done（T1–T9 全 [x]） | 启发式 token 预算 + L2b 结构化摘要 + summaries 落盘/原文快照/缓存复用/降级 + 网页过程追踪；55 个离线测试 + 真实模型 4 轮 E2E（摘要 `sum_e4ff05ec7b06`，保留率 100%，`saved_tokens=1020`，`read_tool_result` 回读）+ 浏览器验证 0 错误；2026-12-23 修复 Windows 反斜杠路径摘要校验误判并补 1 项回归测试 |
-| 004 | 审批与治理（工具权限声明 + 审批关卡 + 幂等键） | in_progress | approved | approved | 10/10（T1–T10 全 [x]） | 实现与验证完成（2026-12-23）：80 tests（004 原 79 项 + 003 Windows 路径回归 1 项）+ 真实模型 CLI 编码闭环 + 真实浏览器审批闭环 0 错误；待用户验收后随阶段标 done；Q1–Q10 采用建议 |
+| 004 | 审批与治理（工具权限声明 + 审批关卡 + 幂等键） | in_progress | approved | approved | 11/11（T1–T11 全 [x]） | 实现与验证完成（2026-12-23）：独立复核后完成治理加固（SQLite 原子 claim + `unknown` 状态 + 落盘 fail closed + Web 超时归一 + 审批台账 `result_id`/迁移）；全量 88 tests OK + 既有真实模型 CLI 编码闭环 + 既有真实浏览器审批闭环 0 错误（加固前证据）；待用户验收后随阶段标 done；Q1–Q10 采用建议 |
 
 ## 001 交付物
 
@@ -40,10 +40,10 @@
 
 ## 004 交付物
 
-- 代码：`agent-lab/agentlab/governance.py`（TOOL_POLICIES / scope / 幂等键 / ApprovalGovernor / 摘要参数）、`config.py`（APPROVAL_MODE / APPROVAL_TIMEOUT_SECONDS）、`artifacts.py`（approvals / idempotency 表与读写）、`loop.py`（schema → scope → 幂等查找 → 审批 → 单次执行 → 台账）、`tools/registry.py` + `builtin.py`（可选 idempotency_key）、`webapp.py`（WebApprovalBroker + /api/approvals）、`web/index.html`（审批卡片 / 策略横幅 / 过程追踪）、`app.py`（CLI 审批提示）
+- 代码：`agent-lab/agentlab/governance.py`（TOOL_POLICIES / scope / 幂等键 / ApprovalGovernor / 超时归一与 cancel、摘要参数）、`config.py`（APPROVAL_MODE / APPROVAL_TIMEOUT_SECONDS）、`artifacts.py`（approvals / idempotency 表与读写、原子 claim 状态机、旧库迁移、`result_id` 追溯）、`loop.py`（schema → scope → 原子幂等 claim → 审批 → 单次执行 → 台账，fail closed / unknown 处理）、`tools/registry.py` + `builtin.py`（可选 idempotency_key）、`webapp.py`（WebApprovalBroker + /api/approvals + 超时取消清理）、`web/index.html`（审批卡片 / 策略横幅 / 过程追踪）、`app.py`（CLI 审批提示）
 - 权限与审批：5 个工具统一治理声明（access / scope / approval / timeout / 输出上限 / max_retries）；默认 `ask`，write_file / bash 逐次审批并支持同任务内 `allow_session`；显式 `auto` / `deny`；无 approver fail closed；审批超时默认 300s（1–3600）按拒绝处理；文件路径在审批前执行工作区 scope 校验，bash 固定工作区 cwd
-- 幂等与审计：write / exec 可选显式幂等键或按 run_id + tool + call_id 派生；同 key 同参数重放首次结果（不二次执行、不二次审批），同 key 不同参数返回 IDEMPOTENCY_CONFLICT；SQLite approvals / idempotency 台账与 trace approval 事件可对账
-- 测试与真实验收：初始验收 `scripts\test.cmd` → **Ran 79 tests in 12.425s — OK**（001–003 原 55 项无回退 + 004 新增 24 项）；2026-12-23 补 003 Windows 路径回归后全量 → **Ran 80 tests in 12.936s — OK**（原 79 项无回退 + 1 项回归，详见 `specs/003-context-session-summary/tasks.md`）；10 个 Python 文件编译通过、内联 JS 语法通过；真实 `deepseek-flash` CLI `ask` 编码闭环完成 list_dir → write calc.py/test_calc.py → bash 跑 unittest（Ran 2 tests / OK）；真实浏览器页面完成审批卡片 → 点击本会话始终允许 → 3 步完成，工作区 `web_e2e.txt` 实读 `WEB_OK`、SQLite 台账对账一致、控制台 0 错误；脱敏摘要见 `specs/004-approval-governance/evidence/e2e-summary.json`
+- 幂等与审计：write / exec 可选显式幂等键或按 run_id + tool + call_id 派生；SQLite `BEGIN IMMEDIATE` 原子 claim（pending → completed；租约过期或执行后结果落盘失败 → unknown）；同 key 同参数完成重放首次结果（不二次执行、不二次审批），并发 pending 返回 `IDEMPOTENCY_IN_PROGRESS`，unknown 返回 `IDEMPOTENCY_UNCERTAIN`（retryable=false，不自动重跑），不同参数返回 `IDEMPOTENCY_CONFLICT`；拒绝/超时释放占位可重新审批。审批台账按 `result_id` 关联工具结果，记录真实 `created_at / decided_at`；审批/幂等占位执行前落盘失败 fail closed（零副作用），执行后结果落盘失败转 unknown 禁止重试；approvals / idempotency 台账与 trace 事件可对账
+- 测试与真实验收：初始验收 79 tests、补 003 Windows 路径回归后 80 tests；2026-12-23 独立复核后完成治理加固并补 8 项并发/故障注入/迁移/Web 超时回归，全量 `scripts\test.cmd` → **Ran 88 tests in 15.454s — OK**（001–003 原 56 项无回退；`test_governance.py` 32 项）；5 个改动 Python 文件内存编译通过、既有内联 JS 语法检查通过；真实 `deepseek-flash` CLI `ask` 编码闭环完成 list_dir → write calc.py/test_calc.py → bash 跑 unittest（Ran 2 tests / OK）；真实浏览器页面完成审批卡片 → 点击本会话始终允许 → 3 步完成，工作区 `web_e2e.txt` 实读 `WEB_OK`、SQLite 台账对账一致、控制台 0 错误（真实模型 / 浏览器 E2E 为加固前证据，本轮未重跑）；脱敏摘要见 `specs/004-approval-governance/evidence/e2e-summary.json`
 - 文档：`specs/004-approval-governance/{rationale,spec,plan,tasks}.md`、`agent-lab/README.md`、`docs/architecture.md`、`docs/design/context-management.md`、根 `README.md`、本看板
 
 ## 宪章条款落地台账
@@ -54,7 +54,7 @@
 |---|---|---|---|---|
 | 1 | 边界校验：模型输出进执行层前 schema 校验 | done | `agent-lab/agentlab/tools/validate.py` + `TOOL_SCHEMAS`；`test_invalid_argument_rejected` / `test_unknown_tool_rejected` | 001/002 |
 | 2 | 默认只读；写操作显式声明；不可逆操作默认审批 | done | `governance.py` TOOL_POLICIES + ApprovalGovernor（默认 ask；auto/deny 显式）；`loop.py` 审批关卡；CLI/Web 同意/拒绝/会话授权；`test_governance.py`；004 实现与验证完成（待用户验收同步） | 004；默认无通道 fail closed；显式 auto 仅本机受信开关，非无人值守默认安全 |
-| 3 | 写必幂等：写操作带 idempotency key，重试不产生第二次副作用 | done | `governance.py` 派生 / 显式键 + args_digest；`artifacts.py` idempotency 表；`loop.py` replay / IDEMPOTENCY_CONFLICT；`test_governance.py` 含 bash 追加一次验证 | 004；同 key 同参数不二次执行，不同参数冲突拒绝 |
+| 3 | 写必幂等：写操作带 idempotency key，重试不产生第二次副作用 | done | `governance.py` 派生 / 显式键 + args_digest；`artifacts.py` SQLite 原子 claim（pending/completed/unknown + 租约）、条件完成、旧库迁移；`loop.py` replay / IDEMPOTENCY_CONFLICT / IDEMPOTENCY_STORE_ERROR / APPROVAL_PERSIST_FAILED / IDEMPOTENCY_UNCERTAIN；`test_governance.py` 含并发同 key 单次执行、落盘故障注入、bash 追加一次验证 | 004；同 key 同参数不二次执行，不同参数冲突拒绝；拒绝/超时不占终态；执行前落盘失败零副作用，执行后落盘失败 unknown 禁止重试；跨进程自动对账留 005 |
 | 4 | 处处有界：每个工具有 timeout、输出上限、重试上限 | done | `TOOL_POLICIES` 含 timeout_seconds / max_output_* / max_retries=0；loop 不自动重试 write/exec；bash 1–20s、read/list 输出上限、max_steps 1–100 保持 | 001/002/004 |
 | 5 | 错误类型化：稳定 error_code + retryable + message，不泄漏 stack trace | done | 工具错误统一返回 `error/message/retryable`；`agent-lab/agentlab/tools/builtin.py`、`artifacts.py` | 001/002 |
 | 6 | 最小权限：工具声明 scope，执行层校验，不依赖 prompt | done | `governance.py` TOOL_POLICIES.scope + validate_tool_scope（先于审批/幂等）；文件工具限制在工作区，bash cwd 固定工作区；`test_governance.py` 覆盖越界拒绝且在审批前拦截 | 004 已落执行层 scope；OS 级沙箱 / 网络隔离仍未做，生产 / 远程 / 多用户 / 无人值守仍需后续安全增强 |
@@ -69,7 +69,7 @@
 - [x] 002 按默认方案实现、测试验证并标 done（2026-12-21）
 - [x] 002 收尾补强：Git 基线 + `.gitignore`、宪章条款台账、`scripts/test.cmd`、运行产物说明与脱敏证据、候选清单对齐（2026-12-21）
 - [x] 003：L2b 会话级摘要 + token/窗口预算（已实现并完成离线/真实模型/浏览器验收，2026-12-22；见 `specs/003-context-session-summary/`）
-- [ ] 004：审批与治理（in_progress：T1–T10 全 [x]，实现与验证完成；2026-12-23 待用户验收后随阶段标 done；宪章 2/3/6/4 已落地，OS 沙箱 / 无人值守策略仍为后续边界）
+- [ ] 004：审批与治理（in_progress：T1–T11 全 [x]，实现与验证完成；2026-12-23 独立复核后完成治理加固，全量 88 tests OK；待用户验收后随阶段标 done；宪章 2/3/6/4 已落地，OS 沙箱 / 无人值守策略仍为后续边界）
 - [ ] 005：状态持久化与恢复（`state` dump/load、会话存储、刷新恢复；与 003 协同）
 - [ ] 006：SSE 流式推送过程事件
 - [ ] 007：artifact/trace 归档与保留策略（归档/压缩，不自动删除）

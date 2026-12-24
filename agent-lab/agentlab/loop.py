@@ -7,6 +7,7 @@ import queue
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 
 from . import config
 from .artifacts import ArtifactStore, RESULT_ID_PATTERN
@@ -54,6 +55,10 @@ CONTEXT_POLICY = {
     'pin_last_write': True,
     'type_aware_preview': True,
 }
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _message_chars(message: dict) -> int:
@@ -1146,6 +1151,8 @@ def run(
                 approval_meta = None
                 idempotency_meta = None
                 idem_key = None
+                claim_owner = None
+                result_id = None
                 executed = False
                 invalid = validate_tool_call(name, args)
                 if invalid is not None:
@@ -1159,34 +1166,92 @@ def run(
                     else:
                         governed = requires_approval(name)
                         idem_key = derive_idempotency_key(run_id, name, call['id'], args) if governed else None
-                        existing = artifact_store.get_idempotency(idem_key) if idem_key else None
-                        if existing is not None:
-                            digest = args_digest(name, args)
-                            if existing['args_digest'] != digest:
+                        should_execute = True
+                        if idem_key:
+                            claim = None
+                            try:
+                                claim = artifact_store.claim_idempotency(
+                                    idem_key,
+                                    run_id=run_id,
+                                    step=step,
+                                    call_id=call['id'],
+                                    tool=name,
+                                    args_digest=args_digest(name, args),
+                                    lease_seconds=governor.timeout_seconds + 60,
+                                )
+                            except Exception as exc:
                                 result = {
-                                    'error': 'IDEMPOTENCY_CONFLICT',
-                                    'message': '幂等键已被不同参数使用：' + idem_key,
-                                    'retryable': False,
+                                    'error': 'IDEMPOTENCY_STORE_ERROR',
+                                    'message': '幂等台账不可用，已拒绝执行：' + str(exc),
+                                    'retryable': True,
                                 }
                                 status = 'error'
-                                idempotency_meta = {'key': idem_key, 'replayed': False, 'conflict': True}
+                                idempotency_meta = {'key': idem_key, 'replayed': False, 'store_error': str(exc)}
+                                should_execute = False
                             else:
-                                replay = dict(existing['result'])
-                                replay.pop('result_id', None)
-                                replay['replayed'] = True
-                                replay['original_result_id'] = existing['result_id']
-                                replay['idempotency_key'] = idem_key
-                                result = replay
-                                status = existing['status'] or ('error' if 'error' in result else 'ok')
-                                replay_count = artifact_store.record_idempotency_replay(idem_key)
-                                idempotency_meta = {
-                                    'key': idem_key,
-                                    'replayed': True,
-                                    'original_result_id': existing['result_id'],
-                                    'replay_count': replay_count,
-                                }
-                        else:
+                                outcome = claim.get('outcome')
+                                should_execute = False
+                                if outcome == 'conflict':
+                                    result = {
+                                        'error': 'IDEMPOTENCY_CONFLICT',
+                                        'message': '幂等键已被不同参数使用：' + idem_key,
+                                        'retryable': False,
+                                    }
+                                    status = 'error'
+                                    idempotency_meta = {'key': idem_key, 'replayed': False, 'conflict': True}
+                                elif outcome == 'in_progress':
+                                    result = {
+                                        'error': 'IDEMPOTENCY_IN_PROGRESS',
+                                        'message': '同一幂等键正在处理中，禁止并发重试：' + idem_key,
+                                        'retryable': True,
+                                    }
+                                    status = 'error'
+                                    idempotency_meta = {'key': idem_key, 'replayed': False, 'in_progress': True}
+                                elif outcome == 'unknown':
+                                    result = {
+                                        'error': 'IDEMPOTENCY_UNCERTAIN',
+                                        'message': '同一幂等键的执行结果不确定，禁止重试，需要人工对账：' + idem_key,
+                                        'retryable': False,
+                                    }
+                                    status = 'error'
+                                    idempotency_meta = {
+                                        'key': idem_key,
+                                        'replayed': False,
+                                        'uncertain': True,
+                                        'reason': claim.get('reason'),
+                                    }
+                                elif outcome == 'replay':
+                                    existing = claim['row']
+                                    replay = dict(existing['result'] or {})
+                                    replay.pop('result_id', None)
+                                    replay['replayed'] = True
+                                    replay['original_result_id'] = existing['result_id']
+                                    replay['idempotency_key'] = idem_key
+                                    result = replay
+                                    status = existing['status'] or ('error' if 'error' in result else 'ok')
+                                    idempotency_meta = {
+                                        'key': idem_key,
+                                        'replayed': True,
+                                        'original_result_id': existing['result_id'],
+                                        'replay_count': existing['replay_count'],
+                                    }
+                                elif outcome == 'claimed':
+                                    claim_owner = claim['owner_token']
+                                    result_id = artifact_store.new_result_id()
+                                    should_execute = True
+                                else:
+                                    result = {
+                                        'error': 'IDEMPOTENCY_STORE_ERROR',
+                                        'message': '幂等台账返回未知状态，已拒绝执行',
+                                        'retryable': False,
+                                    }
+                                    status = 'error'
+                                    idempotency_meta = {'key': idem_key, 'replayed': False, 'store_error': 'unknown_outcome'}
+                            claim = None
+
+                        if should_execute:
                             verdict = {'allowed': True}
+                            can_execute = True
                             if governed:
                                 approval_id = artifact_store.new_approval_id()
                                 request = build_approval_request(
@@ -1198,7 +1263,9 @@ def run(
                                     reason=reason,
                                     timeout_seconds=governor.timeout_seconds,
                                 )
+                                approval_requested_at = _utc_now()
                                 verdict = governor.authorize(request)
+                                approval_decided_at = _utc_now()
                                 approval_status = 'allowed' if verdict.get('allowed') else 'denied'
                                 approval_event_payload = {
                                     'step': step,
@@ -1217,6 +1284,7 @@ def run(
                                 }
                                 if verdict.get('error_code'):
                                     approval_event_payload['error_code'] = verdict['error_code']
+                                approval_persist_error = None
                                 try:
                                     artifact_store.save_approval(
                                         approval_id,
@@ -1228,9 +1296,16 @@ def run(
                                         decision_source=verdict.get('source') or 'unknown',
                                         status=approval_status,
                                         latency_ms=verdict.get('latency_ms') or 0,
+                                        result_id=result_id,
+                                        created_at=approval_requested_at,
+                                        decided_at=approval_decided_at,
                                     )
                                 except Exception as exc:
-                                    approval_event_payload['approval_persist_error'] = str(exc)
+                                    approval_persist_error = str(exc)
+                                    approval_event_payload['status'] = 'error'
+                                    approval_event_payload['allowed'] = False
+                                    approval_event_payload['error_code'] = 'APPROVAL_PERSIST_FAILED'
+                                    approval_event_payload['approval_persist_error'] = approval_persist_error
                                 state.events.append(tracer.emit(approval_event_payload))
                                 approval_meta = {
                                     'approval_id': approval_id,
@@ -1238,16 +1313,28 @@ def run(
                                     'decision_source': verdict.get('source'),
                                     'allowed': bool(verdict.get('allowed')),
                                 }
-                            if not verdict.get('allowed', True):
-                                result = {
-                                    'error': verdict.get('error_code') or 'APPROVAL_DENIED',
-                                    'message': verdict.get('message') or ('审批未通过，已拒绝工具 ' + str(name)),
-                                    'retryable': False,
-                                }
-                                if approval_meta:
-                                    result['approval_id'] = approval_meta['approval_id']
-                                status = 'rejected'
-                            else:
+                                if approval_persist_error:
+                                    can_execute = False
+                                    approval_meta['allowed'] = False
+                                    approval_meta['persist_error'] = approval_persist_error
+                                    result = {
+                                        'error': 'APPROVAL_PERSIST_FAILED',
+                                        'message': '审批台账落盘失败，已拒绝执行：' + approval_persist_error,
+                                        'retryable': True,
+                                        'approval_id': approval_id,
+                                    }
+                                    status = 'error'
+                                elif not verdict.get('allowed', True):
+                                    can_execute = False
+                                    result = {
+                                        'error': verdict.get('error_code') or 'APPROVAL_DENIED',
+                                        'message': verdict.get('message') or ('审批未通过，已拒绝工具 ' + str(name)),
+                                        'retryable': False,
+                                    }
+                                    if approval_meta:
+                                        result['approval_id'] = approval_meta['approval_id']
+                                    status = 'rejected'
+                            if can_execute:
                                 executor = executors.get(name)
                                 if executor is None:
                                     result = {'error': 'UNKNOWN_TOOL', 'message': '工具不在白名单：' + str(name), 'retryable': False}
@@ -1263,7 +1350,20 @@ def run(
                                     executed = True
                 latency_ms = int((time.perf_counter() - started) * 1000)
 
-                result_id = artifact_store.new_result_id()
+                if not executed and claim_owner:
+                    try:
+                        released = artifact_store.release_idempotency(idem_key, claim_owner)
+                        if idempotency_meta is None:
+                            idempotency_meta = {'key': idem_key, 'replayed': False}
+                        idempotency_meta['released'] = bool(released)
+                    except Exception as exc:
+                        if idempotency_meta is None:
+                            idempotency_meta = {'key': idem_key, 'replayed': False}
+                        idempotency_meta['release_error'] = str(exc)
+                    claim_owner = None
+
+                if result_id is None:
+                    result_id = artifact_store.new_result_id()
                 result['result_id'] = result_id
                 result_json = json.dumps(result, ensure_ascii=False)
                 artifact_persisted = False
@@ -1283,21 +1383,52 @@ def run(
                     artifact_error = str(exc)
 
                 if executed and idem_key:
-                    try:
-                        artifact_store.save_idempotency(
-                            idem_key,
-                            run_id=run_id,
-                            step=step,
-                            call_id=call['id'],
-                            tool=name,
-                            args_digest=args_digest(name, args),
-                            status=status,
-                            result_id=result_id,
-                            result=result,
-                        )
-                        idempotency_meta = {'key': idem_key, 'replayed': False}
-                    except Exception as exc:
-                        idempotency_meta = {'key': idem_key, 'replayed': False, 'persist_error': str(exc)}
+                    if claim_owner:
+                        try:
+                            completed = artifact_store.complete_idempotency(
+                                idem_key,
+                                claim_owner,
+                                status=status,
+                                result_id=result_id,
+                                result=result,
+                            )
+                            if not completed:
+                                raise RuntimeError('幂等占位已失效或不属于当前执行')
+                            idempotency_meta = {'key': idem_key, 'replayed': False}
+                        except Exception as exc:
+                            unknown_persisted = False
+                            unknown_error = None
+                            try:
+                                unknown_persisted = artifact_store.mark_idempotency_unknown(
+                                    idem_key,
+                                    claim_owner,
+                                    reason='result_persist_failed',
+                                )
+                            except Exception as mark_exc:
+                                unknown_error = str(mark_exc)
+                            claim_owner = None
+                            result = {
+                                'error': 'IDEMPOTENCY_UNCERTAIN',
+                                'message': '工具已执行，但幂等结果落盘失败，状态未知，禁止重试，需要人工对账',
+                                'retryable': False,
+                                'executed': True,
+                                'original_result_id': result_id,
+                                'idempotency_key': idem_key,
+                                'result_id': result_id,
+                            }
+                            result_json = json.dumps(result, ensure_ascii=False)
+                            status = 'error'
+                            idempotency_meta = {
+                                'key': idem_key,
+                                'replayed': False,
+                                'uncertain': True,
+                                'persist_error': str(exc),
+                                'unknown_persisted': unknown_persisted,
+                            }
+                            if unknown_error:
+                                idempotency_meta['unknown_error'] = unknown_error
+                        else:
+                            claim_owner = None
 
                 state.messages.append(tool_message(call['id'], result_json))
                 event_payload = {

@@ -115,7 +115,9 @@ python agent-lab/app.py
 - `APPROVAL_MODE=auto`（显式受信开关）：写 / 执行自动放行，但仍写审批事件、审批台账与工具结果，不静默跳过审计。
 - `APPROVAL_MODE=deny`（只读）：拒绝 `write_file` / `bash`，返回类型化 `APPROVAL_DENIED`。
 - 审批等待默认 300 秒（`APPROVAL_TIMEOUT_SECONDS` 1–3600），超时返回 `APPROVAL_TIMEOUT`；无交互 approver 时 fail closed 返回 `APPROVAL_REQUIRED`。
-- `write_file` / `bash` 可选 `idempotency_key`；同 key 同参数重放返回首次结果（`replayed=true` + `original_result_id`），不二次执行 / 不二次审批；同 key 不同参数返回 `IDEMPOTENCY_CONFLICT`。审批与幂等台账在 `ARTIFACT_DIR/artifacts.db` 的 `approvals` / `idempotency` 表。
+- `write_file` / `bash` 可选 `idempotency_key`；执行前用 SQLite `BEGIN IMMEDIATE` 原子 claim 占位并写入 `pending` 租约，同 key 并行请求仅一个继续，其余返回 `IDEMPOTENCY_IN_PROGRESS`（完成后 replay）；同 key 同参数重放返回首次结果（`replayed=true` + `original_result_id`），不二次执行 / 不二次审批；同 key 不同参数返回 `IDEMPOTENCY_CONFLICT`；拒绝 / 超时释放占位，不占工具幂等终态。
+- 幂等状态机为 `pending / completed / unknown`：claim 或审批台账在执行前落盘失败会 fail closed（零副作用、释放占位并返回类型化错误）；执行后结果台账落盘失败转 `unknown`，返回 `IDEMPOTENCY_UNCERTAIN`（`retryable=false`），禁止同 key 自动重试。
+- 审批与幂等台账在 `ARTIFACT_DIR/artifacts.db` 的 `approvals` / `idempotency` 表；审批记录带 `result_id` 与真实 `created_at / decided_at`，旧库启动时增量迁移；幂等记录含 `state / replay_count / lease_expires_at` 可对账。
 - 风险边界：审批作用于工具入口；`bash` 仍是工作区 cwd 下的 shell，无 OS 级沙箱 / 网络隔离；`auto` 仅作本机受信任务的显式开关，不宣称生产或无人值守默认安全。
 
 ## 已实现能力
@@ -125,7 +127,7 @@ python agent-lab/app.py
 - 历史消息：system / user / assistant(tool_calls) / tool 全量保留；网页与 CLI 交互均支持多轮
 - 工具（5 个）：`read_file` / `write_file` / `list_dir` / `bash` / `read_tool_result`
 - 边界校验：工具名白名单（`TOOL_SCHEMAS`）+ 执行前 JSON Schema 校验；路径必须落在工作区内，越界返回 `FORBIDDEN`；所有工具 reason 必填
-- 审批与治理（004）：`governance.py` 统一声明 5 个工具的 access / scope / approval / timeout / 输出上限 / `max_retries=0`；schema 后、审批前执行 scope 校验；默认 `ask` 逐次审批 + 任务内会话授权，显式 `auto` / `deny`；审批事件、`approvals` 台账、幂等 replay 与 `IDEMPOTENCY_CONFLICT` 可审计
+- 审批与治理（004）：`governance.py` 统一声明 5 个工具的 access / scope / approval / timeout / 输出上限 / `max_retries=0`；schema 后、审批前执行 scope 校验；默认 `ask` 逐次审批 + 任务内会话授权，显式 `auto` / `deny`；审批事件、`approvals` 台账（含 `result_id` 与真实起止时间）、`idempotency` 原子 claim（`pending / completed / unknown`）与 replay / `IDEMPOTENCY_CONFLICT` / `IDEMPOTENCY_UNCERTAIN` 可审计
 - 调用理由：缺失会被执行前校验以 `INVALID_ARGUMENT` 拒绝并回填给模型修正
 - 工具输出上限：`read_file` 默认 ≤120 行 / 4096 字符，支持 `start_line` / `end_line` 分段读取，截断返回 `next_start_line` 与 `hint`；`list_dir` 返回紧凑名称列表（目录名以 `/` 结尾，最多 100 项）；`bash` stdout/stderr 各 ≤2048 字符（保留头 1200 + 尾 600，中间标注省略），cwd 固定在工作区根，`timeout_sec` 最大 20 秒
 - Artifact 存储与回读：每次工具调用（ok / error / rejected）生成 `result_id`（`res_ + 12 hex`）并把完整 tool 消息 JSON 写入 SQLite；`read_tool_result(result_id, start=0, end=None, reason)` 支持字符偏移分页，默认 4096、单次最大 8192，未知 id → `NOT_FOUND`，非法参数 → `INVALID_ARGUMENT`；`read_tool_result` 自身结果也有自己的 result_id，并用 `source_result_id` 指向被回读目标
@@ -136,7 +138,7 @@ python agent-lab/app.py
 - 过程事件：`context`（含 `output_policy / context_policy / approval_policy / tool_policies / run_id`）/ `model`（content / reasoning / tool_calls[].reason / context_compaction / context_budget / l2b / input_preview）/ `approval`（approval_id / tool / params_summary / decision / decision_source / allowed / latency_ms / status）/ `tool`（含 reason / result_id / artifact_persisted / approval / idempotency）/ `final` / `stopped`；每步写一条 JSONL
 - Token 预算与 L2b：`context_budget` 估算全请求（system + tools schema + 消息 + 预留输出）；严格超过阈值才触发摘要，仅摘要旧轮次、保留最近 N 轮与当前任务；摘要只替换发给模型的副本，原文、trace 与 `result_id` 回读链路不变
 - L2b 摘要与恢复：版本化 8 字段 JSON 摘要 + 确定性 references（消息区间 / `result_id` / 路径 / 错误码 / 关键数字与标记）；identifier 100% 校验；`summaries` 表保存摘要、旧段原文快照、token 估算与模型名；同覆盖区间缓存复用；失败/超时/非法格式/摘要不更短自动降级 L2a
-- 网页服务：`GET /`、`GET /api/config`（含 approval_mode / approval_modes / approval_timeout_seconds）、`GET /api/approvals`、`POST /api/approvals/<approval_id>`（allow_once / allow_session / deny，重复提交幂等）、`POST /api/chat`（接受 `message, history, max_steps?`）、`GET /api/health`
+- 网页服务：`GET /`、`GET /api/config`（含 approval_mode / approval_modes / approval_timeout_seconds）、`GET /api/approvals`、`POST /api/approvals/<approval_id>`（allow_once / allow_session / deny，重复提交幂等）、`POST /api/chat`（接受 `message, history, max_steps?`）、`GET /api/health`；审批超时由外层统一归一为 `APPROVAL_TIMEOUT`，取消时清理 broker pending，`_decisions` 有界（保留最近 256 条）
 
 ## 测试
 
@@ -155,7 +157,7 @@ set "PYTHONDONTWRITEBYTECODE=1"
 "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" -B -m unittest discover -s agent-lab/tests -v
 ```
 
-离线测试用脚本化 stub Model，不联网、不消耗额度；覆盖 artifact 存储/分页/并发、L2a 字符预算、token 预算/阈值/钳制、L2b 摘要解析/保留率/缓存/降级/原文不变、003 摘要 Windows 反斜杠路径回归、治理声明/审批模式/scope/幂等/台账/Web 审批/CLI 提示、事件字段与网页接口。2026-12-23 最近一次验证结果：`scripts\test.cmd` 实测 **Ran 80 tests in 12.936s — OK**（001–004 原 79 项无回退 + 003 摘要 Windows 路径回归 1 项）；10 个改动/新增 Python 文件内存编译通过，内联 JS 语法检查通过（1 script block，34852 chars）；真实 `deepseek-flash` CLI 编码闭环（`APPROVAL_MODE=ask`，4 步完成 `list_dir → bash → write_file → write_file → bash`，审批记录含 `allow_once` / `allow_session` / `session_grant`，产物 `calc.py` / `test_calc.py`，`unittest` 2 tests OK）；真实浏览器审批闭环（审批卡片、本会话始终允许、工作区文件 `WEB_OK`、SQLite approvals/idempotency 对账一致、控制台 0 错误）。脱敏摘要见 `specs/004-approval-governance/evidence/e2e-summary.json`，历史证据见 `specs/002-context-governance/evidence/e2e-summary.json` 与 `specs/003-context-session-summary/evidence/e2e-summary.json`。
+离线测试用脚本化 stub Model，不联网、不消耗额度；覆盖 artifact 存储/分页/并发、L2a 字符预算、token 预算/阈值/钳制、L2b 摘要解析/保留率/缓存/降级/原文不变、003 摘要 Windows 反斜杠路径回归、治理声明/审批模式/scope/幂等（原子 claim、并发、unknown、冲突、拒绝重试）、审批与幂等台账迁移/追溯/落盘失败、Web 审批超时/CLI 提示、事件字段与网页接口。2026-12-23 治理加固后最近一次离线验证：`scripts\test.cmd` 实测 **Ran 88 tests in 15.454s — OK**（001–003 原 56 项无回退 + `test_governance.py` 32 项，新增 8 项并发 / 故障注入 / 迁移 / Web 超时回归）；5 个改动 Python 文件内存编译通过；既有真实 `deepseek-flash` CLI 编码闭环（`APPROVAL_MODE=ask`，4 步完成 `list_dir → bash → write_file → write_file → bash`，审批记录含 `allow_once` / `allow_session` / `session_grant`，产物 `calc.py` / `test_calc.py`，`unittest` 2 tests OK）与真实浏览器审批闭环（审批卡片、本会话始终允许、工作区文件 `WEB_OK`、SQLite approvals/idempotency 对账一致、控制台 0 错误）为治理加固前留档证据，本轮治理加固未重跑真实模型 / 浏览器 E2E。脱敏摘要见 `specs/004-approval-governance/evidence/e2e-summary.json`，历史证据见 `specs/002-context-governance/evidence/e2e-summary.json` 与 `specs/003-context-session-summary/evidence/e2e-summary.json`。
 
 ## 本阶段故意不做
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -60,6 +61,28 @@ def tool(name, arguments, call_id='c1'):
 
 def events_of(state, kind):
     return [e for e in state.events if e.get('type') == kind]
+
+
+class BlockingClaimStore(ArtifactStore):
+    def __init__(self, db_path):
+        super().__init__(db_path)
+        self.claimed_event = threading.Event()
+        self.release_event = threading.Event()
+        self._blocked_once = False
+        self._claim_lock = threading.Lock()
+
+    def claim_idempotency(self, key, **kwargs):
+        result = super().claim_idempotency(key, **kwargs)
+        block = False
+        if result.get('outcome') == 'claimed':
+            with self._claim_lock:
+                if not self._blocked_once:
+                    self._blocked_once = True
+                    block = True
+        if block:
+            self.claimed_event.set()
+            self.release_event.wait(timeout=5)
+        return result
 
 
 class GovernanceEnvTestCase(unittest.TestCase):
@@ -224,6 +247,7 @@ class GovernanceDeclarationTests(GovernanceEnvTestCase):
     def test_invoke_approver_decisions_exceptions_and_timeout(self):
         request = {'approval_id': 'appr_0123456789ab'}
         self.assertEqual(invoke_approver(lambda req: 'allow_once', request, 1)[:2], ('allow_once', 'user'))
+        self.assertEqual(invoke_approver(lambda req: 'timeout', request, 1)[:2], ('timeout', 'timeout'))
         self.assertEqual(invoke_approver(lambda req: 'yes', request, 1)[:2], ('deny', 'invalid_decision'))
 
         def broken(req):
@@ -238,6 +262,16 @@ class GovernanceDeclarationTests(GovernanceEnvTestCase):
         decision, source, latency_ms = invoke_approver(slow, request, 0.05)
         self.assertEqual((decision, source), ('timeout', 'timeout'))
         self.assertGreaterEqual(latency_ms, 30)
+
+        cancelled = []
+
+        def slow_with_cancel(req):
+            time.sleep(0.3)
+            return 'allow_once'
+
+        slow_with_cancel.cancel = lambda approval_id: cancelled.append(approval_id)
+        self.assertEqual(invoke_approver(slow_with_cancel, request, 0.05)[:2], ('timeout', 'timeout'))
+        self.assertEqual(cancelled, ['appr_0123456789ab'])
 
     def test_governor_modes_fail_closed_and_session_grant(self):
         request = {'approval_id': 'appr_0123456789ab', 'tool': 'write_file'}
@@ -278,6 +312,7 @@ class GovernanceDeclarationTests(GovernanceEnvTestCase):
     def test_artifact_store_approval_and_idempotency_tables(self):
         store = self.store()
         approval_id = store.new_approval_id()
+        result_id = store.new_result_id()
         self.assertRegex(approval_id, APPROVAL_ID_PATTERN)
         self.assertIsNone(store.get_approval(approval_id))
         store.save_approval(
@@ -290,38 +325,140 @@ class GovernanceDeclarationTests(GovernanceEnvTestCase):
             decision_source='user',
             status='allowed',
             latency_ms=12,
+            result_id=result_id,
+            created_at='2026-12-23T00:00:00+00:00',
+            decided_at='2026-12-23T00:00:01+00:00',
         )
         saved = store.get_approval(approval_id)
         self.assertEqual(saved['tool'], 'write_file')
         self.assertEqual(saved['decision'], 'allow_once')
         self.assertEqual(saved['status'], 'allowed')
         self.assertEqual(saved['args']['content'], 'x')
+        self.assertEqual(saved['result_id'], result_id)
+        self.assertEqual(saved['created_at'], '2026-12-23T00:00:00+00:00')
+        self.assertEqual(saved['decided_at'], '2026-12-23T00:00:01+00:00')
+        by_result = store.get_approval_by_result_id(result_id)
+        self.assertEqual(by_result['approval_id'], approval_id)
+        self.assertIsNone(store.get_approval_by_result_id('res_000000000000'))
         self.assertIsNone(store.get_approval('appr_bad'))
         with self.assertRaises(ValueError):
             store.save_approval('bad', step=1, call_id='c1', tool='write_file', args={}, decision='allow_once', decision_source='user', status='allowed')
+        with self.assertRaises(ValueError):
+            store.save_approval(store.new_approval_id(), step=1, call_id='c1', tool='write_file', args={}, decision='allow_once', decision_source='user', status='allowed', result_id='bad')
         key = derive_idempotency_key('run_a', 'write_file', 'c1', {'idempotency_key': 'job_1'})
         self.assertRegex(key, IDEMPOTENCY_KEY_PATTERN)
         self.assertIsNone(store.get_idempotency(key))
-        store.save_idempotency(
+        digest = args_digest('write_file', {'path': 'a.txt', 'content': 'x'})
+        claimed = store.claim_idempotency(
             key,
             run_id='run_a',
             step=1,
             call_id='c1',
             tool='write_file',
-            args_digest=args_digest('write_file', {'path': 'a.txt', 'content': 'x'}),
+            args_digest=digest,
+            lease_seconds=60,
+        )
+        self.assertEqual(claimed['outcome'], 'claimed')
+        self.assertEqual(store.get_idempotency(key)['state'], 'pending')
+        self.assertEqual(store.claim_idempotency(
+            key, run_id='run_b', step=2, call_id='c2', tool='write_file', args_digest=digest,
+        )['outcome'], 'in_progress')
+        self.assertEqual(store.claim_idempotency(
+            key, run_id='run_b', step=2, call_id='c2', tool='write_file', args_digest='other',
+        )['outcome'], 'conflict')
+        self.assertTrue(store.complete_idempotency(
+            key,
+            claimed['owner_token'],
             status='ok',
             result_id='res_0123456789ab',
             result={'path': 'a.txt', 'bytes_written': 1},
-        )
+        ))
         row = store.get_idempotency(key)
         self.assertEqual(row['tool'], 'write_file')
         self.assertEqual(row['result']['path'], 'a.txt')
+        self.assertEqual(row['state'], 'completed')
+        self.assertIsNone(row['owner_token'])
         self.assertEqual(row['replay_count'], 0)
-        self.assertEqual(store.record_idempotency_replay(key), 1)
+        replay = store.claim_idempotency(
+            key, run_id='run_c', step=3, call_id='c3', tool='write_file', args_digest=digest,
+        )
+        self.assertEqual(replay['outcome'], 'replay')
+        self.assertEqual(replay['row']['replay_count'], 1)
+        self.assertEqual(store.get_idempotency(key)['replay_count'], 1)
         self.assertEqual(store.record_idempotency_replay(key), 2)
+        self.assertEqual(store.record_idempotency_replay(key), 3)
         self.assertIsNone(store.get_idempotency('idem_bad'))
         with self.assertRaises(ValueError):
-            store.save_idempotency('bad', run_id='r', step=1, call_id='c', tool='write_file', args_digest='d', status='ok', result_id='r', result={})
+            store.claim_idempotency('bad', run_id='r', step=1, call_id='c', tool='write_file', args_digest='d')
+        with self.assertRaises(ValueError):
+            store.complete_idempotency(key, '', status='ok', result_id=result_id, result={})
+
+    def test_idempotency_lease_release_unknown_and_old_schema_migration(self):
+        db_path = Path(self.artifact_tmp.name, 'legacy.db')
+        legacy = sqlite3.connect(str(db_path))
+        legacy.execute('''
+            CREATE TABLE approvals (
+              approval_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, decided_at TEXT,
+              step INTEGER, call_id TEXT, tool TEXT, args_json TEXT NOT NULL,
+              decision TEXT, decision_source TEXT, status TEXT, latency_ms INTEGER
+            )
+        ''')
+        legacy.execute('''
+            CREATE TABLE idempotency (
+              key TEXT PRIMARY KEY, created_at TEXT NOT NULL, run_id TEXT, step INTEGER,
+              call_id TEXT, tool TEXT, args_digest TEXT NOT NULL, status TEXT,
+              result_id TEXT, result_json TEXT NOT NULL, replay_count INTEGER NOT NULL DEFAULT 0
+            )
+        ''')
+        legacy.execute(
+            'INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ('appr_000000000001', '2026-12-22T00:00:00+00:00', '2026-12-22T00:00:01+00:00',
+             1, 'c1', 'write_file', '{}', 'deny', 'user', 'denied', 1000),
+        )
+        old_key = 'idem_' + '1' * 24
+        legacy.execute(
+            'INSERT INTO idempotency VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (old_key, '2026-12-22T00:00:00+00:00', 'run_old', 1, 'c1', 'write_file', 'digest-old',
+             'ok', 'res_000000000001', '{"path":"old.txt"}', 0),
+        )
+        legacy.commit()
+        legacy.close()
+
+        store = ArtifactStore(db_path)
+        migrated_approval = store.get_approval('appr_000000000001')
+        self.assertIsNone(migrated_approval['result_id'])
+        migrated_idem = store.get_idempotency(old_key)
+        self.assertEqual(migrated_idem['state'], 'completed')
+        self.assertEqual(migrated_idem['result']['path'], 'old.txt')
+
+        key = derive_idempotency_key('run_t', 'write_file', 'c1', {'idempotency_key': 'lease'})
+        digest = args_digest('write_file', {'path': 'lease.txt', 'content': 'x'})
+        lease_claim = store.claim_idempotency(
+            key, run_id='run_t', step=1, call_id='c1', tool='write_file', args_digest=digest,
+            lease_seconds=0.05,
+        )
+        self.assertEqual(lease_claim['outcome'], 'claimed')
+        time.sleep(0.08)
+        expired = store.claim_idempotency(
+            key, run_id='run_t2', step=1, call_id='c2', tool='write_file', args_digest=digest,
+        )
+        self.assertEqual(expired['outcome'], 'unknown')
+        self.assertEqual(expired['reason'], 'lease_expired')
+        self.assertEqual(store.get_idempotency(key)['state'], 'unknown')
+
+        key_release = derive_idempotency_key('run_t', 'write_file', 'c1', {'idempotency_key': 'release'})
+        claim2 = store.claim_idempotency(
+            key_release, run_id='run_t', step=1, call_id='c1', tool='write_file', args_digest=digest,
+        )
+        self.assertTrue(store.release_idempotency(key_release, claim2['owner_token']))
+        self.assertIsNone(store.get_idempotency(key_release))
+
+        claim3 = store.claim_idempotency(
+            key_release, run_id='run_t', step=1, call_id='c1', tool='write_file', args_digest=digest,
+        )
+        self.assertTrue(store.mark_idempotency_unknown(key_release, claim3['owner_token'], reason='manual'))
+        self.assertEqual(store.get_idempotency(key_release)['state'], 'unknown')
+        self.assertEqual(store.get_idempotency(key_release)['state_detail'], 'manual')
 
 
 class LoopGovernanceTests(GovernanceEnvTestCase):
@@ -548,6 +685,157 @@ class LoopGovernanceTests(GovernanceEnvTestCase):
         self.assertEqual(tool_event['approval']['approval_id'], approval['approval_id'])
         self.assertEqual(store.get_approval(approval['approval_id'])['status'], 'allowed')
 
+    def test_concurrent_same_key_executes_only_once(self):
+        store = BlockingClaimStore(config.artifact_db_path())
+        results = {}
+
+        def worker():
+            results['first'] = self._run([
+                tool('bash', {'command': 'echo x>>race.txt', 'idempotency_key': 'race-1'}, 'c1'),
+                {'type': 'final', 'answer': '完成'},
+            ], store=store, approval_mode='auto', run_id='run_race_a')
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        self.assertTrue(store.claimed_event.wait(3), '首个幂等占位未建立')
+
+        second = self._run([
+            tool('bash', {'command': 'echo x>>race.txt', 'idempotency_key': 'race-1'}, 'c1'),
+            {'type': 'final', 'answer': '完成'},
+        ], store=ArtifactStore(config.artifact_db_path()), approval_mode='auto', run_id='run_race_b')
+        second_tool = events_of(second, 'tool')[0]
+        self.assertEqual(second_tool['status'], 'error')
+        self.assertEqual(second_tool['result']['error'], 'IDEMPOTENCY_IN_PROGRESS')
+        self.assertTrue(second_tool['result']['retryable'])
+        self.assertFalse(Path(self.tmp.name, 'race.txt').exists())
+
+        store.release_event.set()
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        first = results['first']
+        self.assertEqual(events_of(first, 'tool')[0]['status'], 'ok')
+        self.assertEqual(Path(self.tmp.name, 'race.txt').read_text(encoding='utf-8').strip(), 'x')
+        key = derive_idempotency_key('run_race_a', 'bash', 'c1', {'idempotency_key': 'race-1'})
+        self.assertEqual(store.get_idempotency(key)['state'], 'completed')
+
+        third = self._run([
+            tool('bash', {'command': 'echo x>>race.txt', 'idempotency_key': 'race-1'}, 'c1'),
+            {'type': 'final', 'answer': '完成'},
+        ], store=ArtifactStore(config.artifact_db_path()), approval_mode='auto', run_id='run_race_c')
+        third_tool = events_of(third, 'tool')[0]
+        self.assertTrue(third_tool['result']['replayed'])
+        self.assertEqual(third_tool['result']['original_result_id'], events_of(first, 'tool')[0]['result_id'])
+        self.assertEqual(Path(self.tmp.name, 'race.txt').read_text(encoding='utf-8').strip(), 'x')
+
+    def test_approval_persist_failure_is_fail_closed_and_releasable(self):
+        store = self.store()
+        tool_decision = tool('write_file', {'path': 'persist.txt', 'content': 'x', 'idempotency_key': 'persist-1'}, 'c1')
+        with mock.patch.object(store, 'save_approval', side_effect=sqlite3.OperationalError('disk full')):
+            state = self._run([tool_decision, {'type': 'final', 'answer': '完成'}], store=store, approval_mode='auto', run_id='run_persist_a')
+        self.assertFalse(Path(self.tmp.name, 'persist.txt').exists())
+        tool_event = events_of(state, 'tool')[0]
+        self.assertEqual(tool_event['status'], 'error')
+        self.assertEqual(tool_event['result']['error'], 'APPROVAL_PERSIST_FAILED')
+        self.assertTrue(tool_event['result']['retryable'])
+        approval_event = events_of(state, 'approval')[0]
+        self.assertEqual(approval_event['error_code'], 'APPROVAL_PERSIST_FAILED')
+        self.assertFalse(approval_event['allowed'])
+        key = derive_idempotency_key('run_persist_a', 'write_file', 'c1', {'idempotency_key': 'persist-1'})
+        self.assertIsNone(store.get_idempotency(key))
+
+        retry = self._run([tool_decision, {'type': 'final', 'answer': '完成'}], store=store, approval_mode='auto', run_id='run_persist_b')
+        self.assertEqual(events_of(retry, 'tool')[0]['status'], 'ok')
+        self.assertEqual(Path(self.tmp.name, 'persist.txt').read_text(encoding='utf-8'), 'x')
+
+    def test_claim_store_error_blocks_before_approval_or_execution(self):
+        store = self.store()
+        with mock.patch.object(store, 'claim_idempotency', side_effect=sqlite3.OperationalError('database is locked')):
+            state = self._run([
+                tool('write_file', {'path': 'locked.txt', 'content': 'x'}, 'c1'),
+                {'type': 'final', 'answer': '完成'},
+            ], store=store, approval_mode='auto')
+        self.assertFalse(Path(self.tmp.name, 'locked.txt').exists())
+        self.assertEqual(events_of(state, 'approval'), [])
+        tool_event = events_of(state, 'tool')[0]
+        self.assertEqual(tool_event['status'], 'error')
+        self.assertEqual(tool_event['result']['error'], 'IDEMPOTENCY_STORE_ERROR')
+        self.assertTrue(tool_event['result']['retryable'])
+
+    def test_post_execution_persist_failure_marks_unknown_and_blocks_retry(self):
+        store = self.store()
+        command_args = {'command': 'echo x>>post.txt', 'idempotency_key': 'post-1'}
+        with mock.patch.object(store, 'complete_idempotency', side_effect=sqlite3.OperationalError('disk full')):
+            first = self._run([
+                tool('bash', command_args, 'c1'),
+                {'type': 'final', 'answer': '完成'},
+            ], store=store, approval_mode='auto', run_id='run_post_a')
+        self.assertEqual(Path(self.tmp.name, 'post.txt').read_text(encoding='utf-8').strip(), 'x')
+        first_tool = events_of(first, 'tool')[0]
+        self.assertEqual(first_tool['status'], 'error')
+        self.assertEqual(first_tool['result']['error'], 'IDEMPOTENCY_UNCERTAIN')
+        self.assertFalse(first_tool['result']['retryable'])
+        self.assertTrue(first_tool['result']['executed'])
+        self.assertEqual(first_tool['result']['original_result_id'], first_tool['result_id'])
+        self.assertTrue(first_tool['idempotency']['uncertain'])
+        self.assertTrue(first_tool['idempotency']['unknown_persisted'])
+        key = derive_idempotency_key('run_post_a', 'bash', 'c1', command_args)
+        row = store.get_idempotency(key)
+        self.assertEqual(row['state'], 'unknown')
+        self.assertEqual(row['state_detail'], 'result_persist_failed')
+
+        second = self._run([
+            tool('bash', command_args, 'c1'),
+            {'type': 'final', 'answer': '完成'},
+        ], store=store, approval_mode='auto', run_id='run_post_b')
+        second_tool = events_of(second, 'tool')[0]
+        self.assertEqual(second_tool['status'], 'error')
+        self.assertEqual(second_tool['result']['error'], 'IDEMPOTENCY_UNCERTAIN')
+        self.assertFalse(second_tool['result']['retryable'])
+        self.assertEqual(Path(self.tmp.name, 'post.txt').read_text(encoding='utf-8').strip(), 'x')
+        self.assertEqual(events_of(second, 'approval'), [])
+
+    def test_denied_same_key_can_be_reapproved(self):
+        seen = []
+
+        def approver(request):
+            seen.append(request['approval_id'])
+            return 'deny' if len(seen) == 1 else 'allow_once'
+
+        store = self.store()
+        state = self._run([
+            tool('write_file', {'path': 'reask.txt', 'content': 'ok', 'idempotency_key': 'reask-1'}, 'c1'),
+            tool('write_file', {'path': 'reask.txt', 'content': 'ok', 'idempotency_key': 'reask-1'}, 'c2'),
+            {'type': 'final', 'answer': '完成'},
+        ], store=store, approver=approver, run_id='run_reask')
+        self.assertEqual(len(seen), 2)
+        tools = events_of(state, 'tool')
+        self.assertEqual(tools[0]['status'], 'rejected')
+        self.assertEqual(tools[0]['result']['error'], 'APPROVAL_DENIED')
+        self.assertEqual(tools[1]['status'], 'ok')
+        self.assertEqual(Path(self.tmp.name, 'reask.txt').read_text(encoding='utf-8'), 'ok')
+        key = derive_idempotency_key('run_reask', 'write_file', 'c1', {'idempotency_key': 'reask-1'})
+        self.assertEqual(store.get_idempotency(key)['state'], 'completed')
+        approvals = [store.get_approval(approval_id) for approval_id in seen]
+        self.assertEqual([row['status'] for row in approvals], ['denied', 'allowed'])
+        self.assertEqual(approvals[1]['result_id'], tools[1]['result_id'])
+
+    def test_approval_ledger_links_result_and_uses_real_timestamps(self):
+        def slow_approver(request):
+            time.sleep(0.02)
+            return 'allow_once'
+
+        store = self.store()
+        state = self._run([
+            tool('write_file', {'path': 'time.txt', 'content': 'x'}, 'c1'),
+            {'type': 'final', 'answer': '完成'},
+        ], store=store, approver=slow_approver, run_id='run_time')
+        approval = events_of(state, 'approval')[0]
+        tool_event = events_of(state, 'tool')[0]
+        row = store.get_approval(approval['approval_id'])
+        self.assertEqual(row['result_id'], tool_event['result_id'])
+        self.assertEqual(store.get_approval_by_result_id(tool_event['result_id'])['approval_id'], approval['approval_id'])
+        self.assertLess(row['created_at'], row['decided_at'])
+
 
 class WebApprovalTests(GovernanceEnvTestCase):
     def setUp(self):
@@ -687,6 +975,36 @@ class WebApprovalTests(GovernanceEnvTestCase):
         tool_event = [e for e in data['events'] if e.get('type') == 'tool'][0]
         self.assertEqual(tool_event['status'], 'rejected')
         self.assertEqual(tool_event['result']['error'], 'APPROVAL_DENIED')
+
+    def test_web_timeout_returns_approval_timeout_and_clears_pending(self):
+        os.environ['APPROVAL_TIMEOUT_SECONDS'] = '1'
+        self.plans.append([
+            tool('write_file', {'path': 'web_timeout.txt', 'content': 'x'}, 'c1'),
+            {'type': 'final', 'answer': '超时后继续'},
+        ])
+        thread, result = self._start_chat({'message': '网页审批超时', 'history': []})
+        pending = self._wait_pending(1)
+        approval_id = pending[0]['approval_id']
+        started = time.perf_counter()
+        status, _, body = self._finish_chat(thread, result)
+        elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 4)
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data['status'], 'done')
+        self.assertFalse(Path(self.tmp.name, 'web_timeout.txt').exists())
+        approval = [e for e in data['events'] if e.get('type') == 'approval'][0]
+        self.assertEqual(approval['decision_source'], 'timeout')
+        self.assertEqual(approval['error_code'], 'APPROVAL_TIMEOUT')
+        tool_event = [e for e in data['events'] if e.get('type') == 'tool'][0]
+        self.assertEqual(tool_event['status'], 'rejected')
+        self.assertEqual(tool_event['result']['error'], 'APPROVAL_TIMEOUT')
+        status, _, body = self._request('/api/approvals')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['pending'], [])
+        status, _, body = self._request('/api/approvals/' + approval_id, {'decision': 'allow_once'})
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body)['error'], 'NOT_FOUND')
 
     def test_approval_api_errors_and_empty_pending(self):
         status, _, body = self._request('/api/approvals')

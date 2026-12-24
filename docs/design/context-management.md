@@ -169,7 +169,7 @@
 - 显式声明每个工具的读写属性与 scope；执行层校验，不依赖 prompt。
 - 写操作/不可逆操作审批关卡（如 `write_file`、`bash` 及未来的外发工具）；审批结果可审计。
 - 幂等键与重试去重；`bash` 的沙箱/工作区隔离边界收敛。
-- 状态：in_progress（2026-12-23 实现与验证完成，待用户验收；见 `specs/004-approval-governance/` 与 `specs/STATUS.md` 宪章条款台账）。已落盘：5 工具治理声明、scope 前置校验、默认 ask 审批 + 会话授权（auto/deny 显式）、无通道 fail closed、超时拒绝、SQLite approvals / idempotency 台账、Web 审批 API/卡片与 CLI 审批提示；仍不做 OS 级沙箱，生产 / 远程 / 无人值守使用前必须补齐沙箱与策略体系。
+- 状态：in_progress（2026-12-23 实现与验证完成，待用户验收；见 `specs/004-approval-governance/` 与 `specs/STATUS.md` 宪章条款台账）。已落盘：5 工具治理声明、scope 前置校验、默认 ask 审批 + 会话授权（auto/deny 显式）、无通道 fail closed、超时拒绝、SQLite approvals / idempotency 台账、原子幂等 claim（`pending / completed / unknown` + 租约）、执行前落盘 fail closed、审批台账 `result_id` 与真实 `created_at / decided_at` 及旧库迁移、Web 审批 API/卡片与 CLI 审批提示；仍不做 OS 级沙箱，生产 / 远程 / 无人值守使用前必须补齐沙箱与策略体系。
 
 ### 候选 005：状态持久化与恢复（宪章 10）
 
@@ -231,9 +231,9 @@
 ### 004 决议与落地结果（2026-12-23，待用户验收）
 
 - 默认 `ask` + 会话 grant（单次任务运行内有效）；显式 `auto` 保留审计、仅本机受信开关；`deny` 只读拒绝；无 approver 或审批超时按拒绝并返回类型化错误（`APPROVAL_REQUIRED` / `APPROVAL_TIMEOUT`）。
-- 执行顺序固定为 schema → scope → 幂等查找 → 审批 → 单次执行 → 台账；`write_file` / `bash` 重放同 key 同参数返回首次结果（`replayed=true` + `original_result_id`），同 key 不同参数返回 `IDEMPOTENCY_CONFLICT`。
-- Web 采用同步 `/api/chat` + 进程内 `WebApprovalBroker` + 短轮询 `/api/approvals`（不依赖 SSE）；CLI 交互提示 y/a/n；审批事件带 `approval_id` / `params_summary` / `decision_source` / `latency_ms` 并写入 trace 与 `approvals` 表。
-- 验证：`scripts\test.cmd` 80 tests OK（2026-12-23 最近一次；001–004 原 79 项无回退 + 003 Windows 路径回归 1 项）；真实模型 CLI `ask` 编码闭环（读 → 写 calc.py/test_calc.py → bash 跑 unittest 2 tests OK）；真实浏览器审批卡片点击「本会话始终允许」完成写入、SQLite 台账对账一致、控制台 0 错误。证据见 `specs/004-approval-governance/tasks.md` 与 `evidence/e2e-summary.json`。
+- 执行顺序固定为 schema → scope → 幂等原子 claim → 审批 → 单次执行 → 结果落盘 → complete 幂等台账；`write_file` / `bash` 重放同 key 同参数返回首次结果（`replayed=true` + `original_result_id`），同 key 不同参数返回 `IDEMPOTENCY_CONFLICT`；并行同 key 仅一个 claim 可继续，其余 `IDEMPOTENCY_IN_PROGRESS`；执行前落盘失败零副作用 fail closed；执行后落盘失败转 `unknown` 且同 key 禁止自动重试；拒绝 / 超时释放占位不占工具终态。
+- Web 采用同步 `/api/chat` + 进程内 `WebApprovalBroker` + 短轮询 `/api/approvals`（不依赖 SSE）；CLI 交互提示 y/a/n；审批事件带 `approval_id` / `params_summary` / `decision_source` / `latency_ms` 并写入 trace 与 `approvals` 表；审批台账含 `result_id` 与真实 `created_at / decided_at`；超时由外层统一归一为 `APPROVAL_TIMEOUT` 并清理 broker pending，`_decisions` 有界（保留最近 256 条）。
+- 验证：2026-12-23 治理加固后 `scripts\test.cmd` **88 tests OK**（001–003 原 56 项无回退 + `test_governance.py` 32 项，其中新增并发 / 故障注入 / 迁移 / Web 超时 8 项回归）；此前真实模型 CLI `ask` 编码闭环（读 → 写 calc.py/test_calc.py → bash 跑 unittest 2 tests OK）与真实浏览器审批卡片点击「本会话始终允许」完成写入、SQLite 台账对账一致、控制台 0 错误为治理加固前留档证据，本轮未重跑真实 E2E。证据见 `specs/004-approval-governance/tasks.md` 与 `evidence/e2e-summary.json`。
 
 ## 9. 变更记录
 
@@ -243,5 +243,6 @@
 - 2026-12-22 003 落地回写：记录 003 六项决议、实现细节与离线/真实模型/浏览器验证结果；003 标 done，候选清单转为 004+（004 建议优先）。
 - 2026-12-23 004 落地回写：记录审批治理、幂等与审计实现、79 项离线测试、真实模型 CLI 编码闭环与真实浏览器审批闭环；004 保持 in_progress（任务全勾，待用户验收）。
 - 2026-12-23 回归修复：003 摘要校验在 Windows 反斜杠路径下因 JSON 转义不一致误判 identifier 丢失，改为统一 JSON 转义匹配并补回归测试；全量 80 tests OK，004 保持 in_progress 待用户验收（详见 `specs/003-context-session-summary/tasks.md`）。
+- 2026-12-23 004 独立复核治理加固：补齐原子幂等 claim（`pending / completed / unknown` + 租约）、执行前落盘 fail closed、执行后落盘失败 `unknown` 禁重试、拒绝 / 超时不占终态、审批台账 `result_id`/真实时间/旧库迁移、Web 超时归一 `APPROVAL_TIMEOUT` 与 pending 清理；全量 88 tests OK，004 保持 in_progress 待用户验收（详见 `specs/004-approval-governance/tasks.md`）。
 - 2026-12-22 专题补充：新增 `docs/design/state-and-memory.md`（005/008 边界与市场记忆分层）与 `docs/research/agent-landscape.md`（001–003 市场对标与差距清单）；候选 005/008 加边界链接，候选编号与排期仍以 `specs/STATUS.md` 为准。
 

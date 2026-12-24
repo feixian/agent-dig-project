@@ -192,11 +192,19 @@ def invoke_approver(approver, request: dict, timeout_seconds) -> tuple:
     try:
         kind, value = box.get(timeout=max(0.01, float(timeout_seconds)))
     except queue.Empty:
+        cancel = getattr(approver, 'cancel', None)
+        if callable(cancel):
+            try:
+                cancel(request.get('approval_id'))
+            except Exception:
+                pass
         return 'timeout', 'timeout', int((time.perf_counter() - started) * 1000)
     latency_ms = int((time.perf_counter() - started) * 1000)
     if kind != 'ok':
         return 'deny', 'approver_error', latency_ms
     decision = str(value or '').strip().lower()
+    if decision == 'timeout':
+        return 'timeout', 'timeout', latency_ms
     if decision not in APPROVAL_DECISIONS:
         return 'deny', 'invalid_decision', latency_ms
     return decision, 'user', latency_ms

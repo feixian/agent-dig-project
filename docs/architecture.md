@@ -43,16 +43,19 @@ dig-project/
                              │    └─ emit model（决策/参数+reason/content/reasoning/usage/compaction/context_budget/l2b/input_preview）
                              │ 4) tool → validate_tool_call(name, args)（TOOL_SCHEMAS 白名单 + schema；reason 必填）
                              │           → validate_tool_scope(name, args)（TOOL_POLICIES + WORKSPACE_DIR；越界 FORBIDDEN）
-                             │           → 幂等查找（idempotency_key + args_digest）
-                             │               命中同参数 → 原结果 replay；同 key 不同参数 → IDEMPOTENCY_CONFLICT
+                             │           → 幂等原子 claim（idempotency_key + args_digest；SQLite BEGIN IMMEDIATE 短事务）
+                             │               conflict → IDEMPOTENCY_CONFLICT；pending → IDEMPOTENCY_IN_PROGRESS；unknown → IDEMPOTENCY_UNCERTAIN
+                             │               completed → 原结果 replay（replayed=true + original_result_id）
                              │           → 审批关卡（ApprovalGovernor：ask / auto / deny；无交互 fail closed；会话 grant）
                              │                └─ emit approval（approval_id/tool/params_summary/decision/
                              │                   decision_source/allowed/latency_ms/status）
+                             │           → 预分配 result_id → 审批台账（result_id / 真实 created_at / decided_at）与 claim 落盘
+                             │                （执行前落盘失败 → 零副作用 fail closed；拒绝 / 超时释放 pending）
                              │           → 单次执行（max_retries=0；read_file / write_file / list_dir / bash /
                              │             read_tool_result）
-                             │           → 生成 result_id + save_result(SQLite) + approvals / idempotency 台账
+                             │           → result_id 结果落盘 → complete 幂等台账（失败转 unknown，禁止同 key 自动重试）
                              │           → 结果 JSON 回填 state.messages
-                             │           → emit tool（含 result_id / artifact_persisted / approval / idempotency）
+                             │           → emit tool（result_id / artifact_persisted / approval / idempotency）
                              │ 5) final → 结束；或达到 max_steps → progress + emit stopped
                              ▼
                           trace.py 每步写一条 JSONL
@@ -63,15 +66,15 @@ dig-project/
 | 模块 | 文件 | 职责 | 不负责 |
 |---|---|---|---|
 | CLI | `agent-lab/app.py` | 单次任务 / 交互模式、调 loop、打印结果与 trace；审批模式提示 y/a/其它（EOF / Ctrl+C 按拒绝） | 业务逻辑 |
-| Web 入口 | `agent-lab/webapp.py` | 静态页、`/api/config`、`/api/approvals`（GET / POST）、`/api/chat`、`/api/health`；`WebApprovalBroker` 登记待审批并在请求线程等待决定；校验 `max_steps`；返回 events / progress / history / approval_mode | 循环逻辑 |
+| Web 入口 | `agent-lab/webapp.py` | 静态页、`/api/config`、`/api/approvals`（GET / POST）、`/api/chat`、`/api/health`；`WebApprovalBroker` 登记待审批并在请求线程等待决定（外层超时取消并清理 pending，决定缓存有界）；校验 `max_steps`；返回 events / progress / history / approval_mode | 循环逻辑 |
 | 对话界面 | `agent-lab/agentlab/web/index.html` | 对话气泡、过程追踪时间线、可见决策链（判断/最终决策/调用理由/参数）、输入组装、策略横幅、L2a 压缩/预览、Token 预算与 L2b 状态（`summary_id`/覆盖区间/保留率/降级原因/摘要注入标记）、审批卡片与短轮询（允许一次 / 本会话始终允许 / 拒绝）、工具 result_id/落盘状态、审批事件与幂等 replay 显示、进度框与继续执行 | 模型 / 工具 / 存储 |
 | 配置 | `agentlab/config.py` | 环境变量读 key / base_url / model / max_steps / workspace / L2a 字符策略 / L2b token 与摘要策略 / `APPROVAL_MODE` / `APPROVAL_TIMEOUT_SECONDS` / artifact 目录，并做边界钳制 | 存密钥 |
 | 提示词 | `agentlab/prompts.py` | SYSTEM_PROMPT（必填 reason、分页读取、compacted 结果需 read_tool_result 回读、信息足够即回答） | 工具实现 |
 | Token 预算 | `agentlab/context_budget.py` | 可注入 `TokenCounter` 协议、零依赖 `HeuristicTokenCounter`（heuristic-v1）、整请求 token 拆分估算与阈值判定 | 模型调用 / 存储 |
 | L2b 摘要 | `agentlab/summaries.py` | 版本化摘要 prompt（l2b-summary-v1）、JSON 解析/8 字段校验、identifier 提取与保留率校验、摘要块渲染 | 模型调用编排 / SQL |
-| 治理与审批 | `agentlab/governance.py` | `TOOL_POLICIES` 工具声明（access / scope / approval / timeout / 输出上限 / `max_retries`）、scope 校验、幂等键派生 / args_digest、`ApprovalGovernor`（ask / auto / deny、会话授权、无通道 fail closed）、参数摘要与审批请求构造 | 模型 / 工具执行 / UI |
-| 主循环 | `agentlab/loop.py` | 上下文快照 → L2a → token 预算 → 旧段校验/L2b 摘要/缓存/降级 → 决策 → schema 校验 → scope 校验 → 幂等查找 → 审批 → 单次执行 → artifact 落盘与 approvals/idempotency 台账 → 回填；事件记录；预算耗尽进度与停止 | 哪家模型 / SQL 细节 |
-| Artifact 存储 | `agentlab/artifacts.py` | SQLite 表 artifacts + summaries + approvals + idempotency；result_id / summary_id / approval_id 生成；保存/读取完整工具结果 JSON、摘要与原文快照、审批与幂等记录；分页回读、replay 计数与参数边界 | 模型 / 压缩策略 / Web |
+| 治理与审批 | `agentlab/governance.py` | `TOOL_POLICIES` 工具声明（access / scope / approval / timeout / 输出上限 / `max_retries`）、scope 校验、幂等键派生 / args_digest、`ApprovalGovernor`（ask / auto / deny、会话授权、无通道 fail closed）、审批超时归一/取消回调、参数摘要与审批请求构造 | 模型 / 工具执行 / UI |
+| 主循环 | `agentlab/loop.py` | 上下文快照 → L2a → token 预算 → 旧段校验/L2b 摘要/缓存/降级 → 决策 → schema 校验 → scope 校验 → 幂等原子 claim（冲突 / in-progress / unknown / replay）→ 审批（拒绝/超时释放占位）→ 单次执行 → result 落盘与 complete/unknown 台账 → 回填；事件记录；预算耗尽进度与停止 | 哪家模型 / SQL 细节 |
+| Artifact 存储 | `agentlab/artifacts.py` | SQLite 表 artifacts + summaries + approvals + idempotency；result_id / summary_id / approval_id 生成；保存/读取完整工具结果 JSON、摘要与原文快照、审批（含 result_id 与真实时间）与幂等记录（原子 claim / completed / unknown / 租约，旧库增量迁移）；分页回读、replay 计数与参数边界 | 模型 / 压缩策略 / Web |
 | 状态 | `agentlab/state.py` | AgentState 数据结构（含 progress / summaries 元数据，可 `to_dict()`） | 持久化 |
 | 消息 | `agentlab/messages.py` | system / user / assistant / tool 消息构造 | 裁剪预算 |
 | 模型 | `agentlab/llm/openai_compat.py` | OpenAI 兼容 `/chat/completions` + tools；解析 content / reasoning / usage | 参数校验 |
@@ -189,7 +192,7 @@ stopped: {step, answer, progress, max_steps, status}
 1. 入口读任务 → 生成 `context` 事件（system + 历史 + 工具 + 预算的输入组装快照 + `approval_policy` / `tool_policies` / `run_id`）
 2. loop：`compact_messages(messages)` 生成 L2a 副本 → 估算 token 预算 → 超阈值时校验旧段 artifact 并生成/复用 L2b 摘要（失败降级 L2a）→ `decision = llm.decide(model_messages, TOOLS)` → 生成 `model` 事件（决策、工具参数+reason、content、reasoning、usage、耗时、context_compaction、context_budget、l2b、input_preview）
 3. `final` → 保存 answer，status=done，结束
-4. `tool` → `validate(name, args)`：不合法 → rejected 结果也落盘；合法 → scope 校验 → 幂等查找/冲突检查 → 审批（写 / 执行，产生 `approval` 事件与审批台账）→ 单次执行 → 生成 result_id 并写 artifact store 与幂等台账 → 结果 JSON 回填 → 生成 `tool` 事件（含 result_id/artifact_persisted/approval/idempotency）
+4. `tool` → `validate(name, args)`：不合法 → rejected 结果也落盘；合法 → scope 校验 → 幂等原子 claim（conflict / in-progress / unknown / replay 短路）→ 审批（写 / 执行，产生 `approval` 事件；审批台账带 result_id 与真实 created_at/decided_at，执行前落盘失败 fail closed）→ 单次执行 → result_id 结果落盘 → complete 幂等台账（失败转 unknown，禁止同 key 重试）→ 结果 JSON 回填 → 生成 `tool` 事件（含 result_id/artifact_persisted/approval/idempotency）
 5. 每步写一条 trace JSONL（含 `context / model / approval / tool / final / stopped`）
 6. steps 达到 `max_steps` 仍无 final → 汇总 `progress`、把进度汇总写入 answer 与 assistant 历史、生成 `stopped` 事件；网页端可查看进度并「继续执行」
 7. 注意：1 步 = 一次模型决策，可包含多个工具调用；界面同时显示步数与工具调用次数
@@ -218,7 +221,7 @@ stopped: {step, answer, progress, max_steps, status}
 ## 9. 研发流程（SDD）
 
 每阶段：`spec_draft → spec_approved → plan_approved → in_progress → done`。
-规则见 `specs/README.md`；进度看 `specs/STATUS.md`；001 / 002 / 003 均已 done；004 审批与治理为当前阶段（`in_progress`：T1–T10 全 `[x]`，实现与验证完成，待用户验收，见 `specs/004-approval-governance/`）；下一阶段建议从 005 状态持久化与恢复开始。
+规则见 `specs/README.md`；进度看 `specs/STATUS.md`；001 / 002 / 003 均已 done；004 审批与治理为当前阶段（`in_progress`：T1–T11 全 `[x]`，实现与验证完成；治理加固后 88 tests OK，待用户验收，见 `specs/004-approval-governance/`）；下一阶段建议从 005 状态持久化与恢复开始。
 
 ## 10. 专题设计
 
